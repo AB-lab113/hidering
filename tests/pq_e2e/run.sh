@@ -22,9 +22,11 @@
 # Known-defect flags (both fixed, default 0): ZERO_CHANGE_XFAIL (zero-change BQ spend refused), CHANGE_INDEX_XFAIL
 # (change subaddress indices skipped). Set to 1 to turn those failures into "expected failures" when
 # testing an unfixed build. Also fixed, default 0: CRIT1_XFAIL (P3-CRIT-1, a BQ output spendable by a ring
-# AND by the post-quantum path), HAUT1_XFAIL (P3-HAUT-1, no minimum spend age on the post-quantum path).
-# Optional: CASES="a b1 b2 c d e f g" (subset), E2E_WALLET_LOGLEVEL (wallet log level), E2E_DAEMON_LOGLEVEL
-# (daemon log level; "0,verify:ERROR" shows why the daemon rejects a transaction).
+# AND by the post-quantum path), HAUT1_XFAIL (P3-HAUT-1, no minimum spend age on the post-quantum path),
+# T2STATE_XFAIL (the spent BQ subaddresses forgotten when the wallet is reopened or loses its cache).
+# Optional: CASES="a b1 b2 c d e f g h" (subset), E2E_WALLET_LOGLEVEL (wallet log level), E2E_DAEMON_LOGLEVEL
+# (daemon log level; "0,verify:ERROR" shows why the daemon rejects a transaction), OLD_WALLET_BIN (a
+# previous hidering-wallet-cli: checks that the caches this build writes still open in it).
 # Cases f and g need the test helper hrg_pq_spend_tool (PQ_TOOL, default: the build's tests/pq_e2e).
 set -euo pipefail
 
@@ -85,7 +87,7 @@ curl -fsS "http://127.0.0.1:$RPC_PORT/get_info" >/dev/null || { echo "BENCH: dae
 set +e
 WORK="$WORK" WALLET_BIN="$WALLET" RPC_PORT="$RPC_PORT" ZERO_CHANGE_XFAIL="${ZERO_CHANGE_XFAIL:-0}" \
   CHANGE_INDEX_XFAIL="${CHANGE_INDEX_XFAIL:-0}" CRIT1_XFAIL="${CRIT1_XFAIL:-0}" HAUT1_XFAIL="${HAUT1_XFAIL:-0}" \
-  PQ_TOOL="$PQ_TOOL" \
+  T2STATE_XFAIL="${T2STATE_XFAIL:-1}" OLD_WALLET_BIN="${OLD_WALLET_BIN:-}" PQ_TOOL="$PQ_TOOL" \
   python3 -u "$REPO/tests/pq_e2e/bq_spend_e2e.py"
 rc=$?
 set -e

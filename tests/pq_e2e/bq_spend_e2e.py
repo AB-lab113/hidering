@@ -26,6 +26,17 @@ Consensus cases that an honest wallet cannot produce, driven through tests/pq_e2
   g  P3-HAUT-1  a post-quantum spend of a BQ output only 1 block deep must be rejected (minimum
                 spend age of 10 blocks, as for a ring input).
 
+Wallet state:
+
+  h  T2 state   after a BQ spend, the spent primary and the change subaddress must still be
+                refused by `address bq <i>` (R-a) once the CLI is closed and reopened, and again
+                once the cache file is deleted and the chain rescanned (as after a restore from
+                seed). A never-used subaddress must still be handed out, so the refusals cannot
+                come from a locked wallet.
+
+With OLD_WALLET_BIN set: the classic and BQ destination wallets, whose caches this build wrote
+and which never spent a BQ output, must open in that previous binary with the same balance.
+
 No seed or secret key is ever printed: the wallet-creation output is parsed for the two public
 addresses and then discarded; later transcripts only ever show command output.
 """
@@ -38,6 +49,10 @@ XFAIL = os.environ.get("ZERO_CHANGE_XFAIL", "0") == "1"
 # P3-CRIT-1 (ring spend of a BQ output accepted) and P3-HAUT-1 (no minimum age on the PQ path)
 CRIT1_XFAIL = os.environ.get("CRIT1_XFAIL", "0") == "1"
 HAUT1_XFAIL = os.environ.get("HAUT1_XFAIL", "0") == "1"
+# the set of spent BQ subaddresses lost when the wallet is reopened or loses its cache
+T2STATE_XFAIL = os.environ.get("T2STATE_XFAIL", "1") == "1"
+# optional: a previous hidering-wallet-cli, to check that this build's caches still open in it
+OLD_WALLET_BIN = os.environ.get("OLD_WALLET_BIN", "")
 TOOL = os.environ.get("PQ_TOOL", "")
 # change subaddress indices skipped (4, then 8) while every fee-loop attempt allocated one
 INDEX_XFAIL = os.environ.get("CHANGE_INDEX_XFAIL", "0") == "1"
@@ -96,16 +111,8 @@ class Wallet:
         self.name = name
         self.path = "%s/wallets/%s" % (WORK, name)
         self.logfile = "%s/logs/%s.log" % (WORK, name)
-        argv = [WALLET_BIN, "--generate-new-wallet", self.path, "--password", "",
-                "--mnemonic-language", "English",
-                "--daemon-address", RPC[len("http://"):], "--trusted-daemon",
-                "--allow-mismatched-daemon-version", "--log-file", self.logfile,
-                "--log-level", os.environ.get("E2E_WALLET_LOGLEVEL", "0,serialization:ERROR")]
-        if bq:
-            argv.append("--bq-wallet")
-        self.pid, self.fd = pty.fork()
-        if self.pid == 0:
-            os.execv(argv[0], argv)
+        self._spawn(WALLET_BIN, ["--generate-new-wallet", self.path, "--mnemonic-language", "English"]
+                    + (["--bq-wallet"] if bq else []))
         created = self._converse(None, confirm="n", timeout=300)
         # creation output carries the seeds and the view key: keep the public addresses, drop the rest
         m = re.search(r"Generated new wallet: (B[1-9A-HJ-NP-Za-km-z]{90,110})", created)
@@ -122,6 +129,26 @@ class Wallet:
             self.cmd(c)
         self.cmd("rescan_bc hard", confirm="y", timeout=600, until=r"Balance: |Error")
 
+    def _spawn(self, binary, args):
+        argv = [binary] + args + ["--password", "",
+                "--daemon-address", RPC[len("http://"):], "--trusted-daemon",
+                "--allow-mismatched-daemon-version", "--log-file", self.logfile,
+                "--log-level", os.environ.get("E2E_WALLET_LOGLEVEL", "0,serialization:ERROR")]
+        self.exited = False
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.execv(argv[0], argv)
+
+    def reopen(self, drop_cache=False, binary=None):
+        """Close the CLI and open the same wallet again: with its cache (the normal case), or
+        without it (drop_cache: as after a restore from seed, the CLI rescans the chain from the
+        refresh height kept in the .keys file), optionally with another binary."""
+        self.close()
+        if drop_cache:
+            os.remove(self.path)  # the cache; the keys are in self.path + ".keys"
+        self._spawn(binary or WALLET_BIN, ["--wallet-file", self.path])
+        return self._converse(None, confirm="n", timeout=600)
+
     def _read(self, timeout):
         r, _, _ = select.select([self.fd], [], [], timeout)
         if not r:
@@ -129,6 +156,7 @@ class Wallet:
         try:
             return os.read(self.fd, 65536).decode("utf-8", "replace")
         except OSError:
+            self.exited = True  # EIO: the CLI has exited and the pty is closed
             return ""
 
     def _converse(self, line, confirm="n", timeout=600, until=None):
@@ -137,6 +165,8 @@ class Wallet:
         out, start, prompt_at, scan = "", time.time(), None, 0
         while time.time() - start < timeout:
             chunk = self._read(0.5)
+            if not chunk and self.exited:
+                raise RuntimeError("%s: the wallet CLI exited; tail:\n%s" % (self.name, out[-1500:]))
             if not chunk:
                 # the REPL prompt was seen and nothing followed it for 2 s: the command is done
                 if prompt_at is not None and time.time() - prompt_at > 2.0 \
@@ -766,6 +796,74 @@ def case_g(w, dest, miner):
     mine(12, miner.addr)
 
 
+def case_h(w, dest, miner):
+    log("\n== case h: T2 state — the spent BQ subaddresses survive a reopen and a lost cache ==")
+    w.refresh()
+    out = w.cmd("transfer %s 5" % dest.addr, confirm="y")
+    txid = txid_of(out)
+    if not check(txid is not None and input_kinds(txid) == ["key_pq"], "h: BQ spend built and submitted"):
+        cli, loc = error_lines(w, out)
+        log("  CLI: %s\n  log: %s" % (cli, "\n       ".join(loc)))
+        return
+    mine(12, miner.addr)
+    w.refresh()
+    rows = w.unspent()
+    if not check(len(rows) == 1 and rows[0][1] != 0, "h: change on a fresh BQ subaddress (%s)" % rows):
+        return
+    k = rows[0][1]
+    bal = w.balance()
+
+    def bq_addr_of(i):
+        r = w.cmd("address bq %d" % i)
+        if "already been used in a spend" in r:
+            return "refused", r
+        return ("printed" if re.search(r"BQ[1-9A-HJ-NP-Za-km-z]{1500,}", r) else "other"), r
+
+    def control():
+        # a subaddress never spent from and never used as change: must still be handed out, so
+        # that a refusal above is a T2 refusal and not a locked wallet or a bounds error
+        return next((i for i in range(1, w.num_subaddresses()) if i != k), None)
+
+    for stage in ("before closing", "reopened", "cache deleted, rescanned"):
+        if stage == "reopened":
+            w.reopen()
+        elif stage == "cache deleted, rescanned":
+            w.reopen(drop_cache=True)
+            w.refresh()
+        b = w.balance()
+        if not check(b == bal, "h/%s: balance unchanged (%s)" % (stage, fmt(b[0]))):
+            continue
+        for i, what in ((0, "the spent primary"), (k, "change subaddress")):
+            res, r = bq_addr_of(i)
+            ok = res == "refused"
+            if not ok:
+                log("  `address bq %d` %s: %s" % (i, res, short(r)))
+            xfail = T2STATE_XFAIL and stage != "before closing"
+            expect(ok, "h/%s: R-a refuses %s %d" % (stage, what, i), xfail)
+        c = control()
+        if check(c is not None, "h/%s: a never-used subaddress exists to compare with" % stage):
+            res, r = bq_addr_of(c)
+            if not check(res == "printed", "h/%s: never-used subaddress %d is still handed out" % (stage, c)):
+                log("  `address bq %d` %s: %s" % (c, res, short(r)))
+
+
+def compat_old_binary(wallets):
+    """Caches written by this build, for wallets that never spent a BQ output, must still open
+    in the previous binary (cache version 2): every wallet in use today is such a wallet."""
+    log("\n== compat: caches written by this build, opened by the previous binary ==")
+    log("  previous binary: %s" % OLD_WALLET_BIN)
+    for w in wallets:
+        w.refresh()  # the reopened CLI syncs on start: compare with a synced balance
+        bal = w.balance()
+        try:
+            w.reopen(binary=OLD_WALLET_BIN)
+            b = w.balance()
+            check(b == bal, "compat/%s: opens in the previous binary, balance unchanged (%s / %s before)"
+                  % (w.name, fmt(b[0]), fmt(bal[0])))
+        except RuntimeError as e:
+            check(False, "compat/%s: opens in the previous binary (%s)" % (w.name, str(e).splitlines()[0]))
+
+
 # ---------------------------------------------------------------------------------------------
 def main():
     os.makedirs(WORK + "/wallets"); os.makedirs(WORK + "/logs")
@@ -776,7 +874,7 @@ def main():
         miner = Wallet("miner", bq=False); wallets.append(miner)
         dst_c = Wallet("dest_classic", bq=False); wallets.append(dst_c)
         dst_q = Wallet("dest_bq", bq=True); wallets.append(dst_q)
-        cases = os.environ.get("CASES", "a b1 b2 c d e f g").split()
+        cases = os.environ.get("CASES", "a b1 b2 c d e f g h").split()
         if ("f" in cases or "g" in cases) and not (TOOL and os.access(TOOL, os.X_OK)):
             log("BENCH: cases f/g need hrg_pq_spend_tool (PQ_TOOL=%r)" % TOOL)
             return 2
@@ -798,6 +896,9 @@ def main():
             for label in ("f1", "f2"):
                 w = Wallet("s_%s_bq" % label, bq=True); wallets.append(w)
                 senders[("f", label)] = w; funded.append((w, w.bq_addr))
+        if "h" in cases:
+            w = Wallet("s_h_bq", bq=True); wallets.append(w)
+            senders[("h", "sender")] = w; funded.append((w, w.bq_addr))
         if "g" in cases:
             # funded inside case g, one block before the spend attempt
             senders[("g", "sender")] = Wallet("s_g_bq", bq=True); wallets.append(senders[("g", "sender")])
@@ -863,6 +964,19 @@ def main():
             rct_invariant("after case f")
         if ("g", "sender") in senders:
             case_g(senders[("g", "sender")], dst_c, miner)
+        if ("h", "sender") in senders:
+            case_h(senders[("h", "sender")], dst_c, miner)
+        if OLD_WALLET_BIN:
+            compat_old_binary([dst_c, dst_q])
+            if ("h", "sender") in senders:
+                # information only: a cache that records a BQ spend (version 3) is not for older binaries
+                w = senders[("h", "sender")]
+                try:
+                    w.reopen(binary=OLD_WALLET_BIN)
+                    log("  info: %s (cache with a BQ spend) opens in the previous binary" % w.name)
+                except RuntimeError as e:
+                    log("  info: %s (cache with a BQ spend) does not open in the previous binary: %s"
+                        % (w.name, " | ".join(l for l in str(e).splitlines() if re.search(r"rror|ail", l))[:300]))
     finally:
         for w in wallets:
             w.close()

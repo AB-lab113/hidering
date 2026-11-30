@@ -30,6 +30,10 @@
 //     set, which a standalone test has no way to provide. The §4.3 stop in construct_tx is the
 //     backstop for that path and it IS covered.
 //
+//  4. T2 state is not lost: the set of spent BQ subaddresses survives closing and reopening the
+//     wallet, a wallet that never spent a BQ output keeps writing the version-2 cache older
+//     binaries read, and a wallet that has lost its cache rebuilds the set by rescanning.
+//
 // Usage: pq_auth_binding_test <scratch directory>
 #include <cstdio>
 #include <cstring>
@@ -47,6 +51,7 @@
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
 #include "ringct/rctOps.h"
+#include "serialization/binary_utils.h"
 #include "wallet/wallet2.h"
 
 using namespace cryptonote;
@@ -372,6 +377,139 @@ static bool test_t2_refusals()
   return true;
 }
 
+// (4) T2 state is not lost. The refusals of (3) are only as good as the record they consult:
+// a wallet that forgets which BQ subaddresses it has spent from hands them out again (R-a) and
+// may reuse them. Three ways to lose that record, three checks:
+//   a. closing and reopening the wallet — the set must be in the cache the wallet really writes
+//      (the binary serializer; the boost one is only a fallback that reads old caches);
+//   b. the cache format — a wallet that never spent a BQ output must keep writing the version-2
+//      cache, byte for byte, so that older binaries still open every wallet in use today;
+//   c. losing the cache altogether (restore from seed, deleted .bin) — what the chain shows must
+//      be enough to rebuild the set: every BQ subaddress an output of ours was spent from, and
+//      the BQ change of such a spend. A BQ payment received from someone else is NOT marked.
+static bool test_t2_state_survives()
+{
+  const std::string spent_msg = "already been used in a spend";
+
+  // a. store, then reopen in a new wallet object
+  {
+    const subaddress_index s1{0, 3}, s2{0, 5}, untouched{0, 4};
+    {
+      tools::wallet2 w(MAINNET, 1, true);
+      make_bq_wallet(w, "t2p");
+      for (int i = 0; i < 6; ++i) w.add_subaddress(0, "t2p");
+      w.mark_pq_subaddress_spent(s1);
+      w.mark_pq_subaddress_spent(s2);
+      w.store();
+    }
+    tools::wallet2 r(MAINNET, 1, true);
+    r.load(path_of("t2p"), PW);
+    for (const auto &idx : {s1, s2})
+    {
+      if (!r.is_pq_subaddress_spent(idx))
+      { printf("FAIL: T2 state — BQ subaddress %u/%u, spent before closing, is no longer marked after reopening\n",
+               idx.major, idx.minor); return false; }
+      std::string what;
+      try { (void)r.get_pq_subaddress_as_str(idx); }
+      catch (const std::exception &e) { what = e.what(); }
+      if (what.find(spent_msg) == std::string::npos)
+      { printf("FAIL: T2 state — after reopening, R-a no longer refuses BQ subaddress %u/%u\n", idx.major, idx.minor); return false; }
+    }
+    if (r.is_pq_subaddress_spent(untouched))
+    { printf("FAIL: T2 state — reopening marked a subaddress that was never spent\n"); return false; }
+  }
+
+  // b. the cache bytes: "monero wallet cache" (19 bytes), then the version as a varint
+  {
+    tools::wallet2 c(MAINNET, 1, true);
+    make_bq_wallet(c, "t2v");
+    std::string blob;
+    if (!::serialization::dump_binary(c, blob) || blob.compare(0, 19, "monero wallet cache") != 0 || blob.size() < 20)
+    { printf("FAIL: T2 state — cannot serialize the wallet cache\n"); return false; }
+    if ((unsigned char)blob[19] != 2)
+    { printf("FAIL: T2 state — a wallet with no BQ spend writes cache version %u, not 2: older binaries could no "
+             "longer open it\n", (unsigned)(unsigned char)blob[19]); return false; }
+    c.mark_pq_subaddress_spent({0, 1});
+    blob.clear();
+    if (!::serialization::dump_binary(c, blob) || blob.size() < 20 || (unsigned char)blob[19] != 3)
+    { printf("FAIL: T2 state — a wallet with a BQ spend does not write cache version 3\n"); return false; }
+  }
+
+  // c. a wallet without its cache rescans the chain
+  {
+    const subaddress_index change_idx{0, 6}, control{0, 2};
+    tools::wallet2 v(MAINNET, 1, true);
+    make_bq_wallet(v, "t2r");
+    const account_keys &vk = v.get_account().get_keys();
+
+    // an outsider pays the primary BQ address
+    account_base outsider; outsider.generate();
+    transaction pay;
+    if (!build(outsider.get_keys(), {{outsider.get_keys().m_account_address.m_spend_public_key, {0, 0}}},
+               {owned_source(outsider.get_keys(), 4 * HRG)},
+               {tx_destination_entry(3 * HRG, vk.m_account_address, false)}, boost::none, pay))
+    { printf("FAIL: T2 state — setup payment\n"); return false; }
+    wallet_accessor_test::scan(v, pay, 300);
+    tools::wallet2::transfer_container t;
+    v.get_transfers(t);
+    kyber_shared_secret ss;
+    if (t.size() != 1 || !wallet_accessor_test::recover(v, t[0], ss)) { printf("FAIL: T2 state — setup scan\n"); return false; }
+
+    // the wallet spends it: 1 HRG to a payee, 1.5 HRG of change on BQ subaddress 0/6
+    tx_source_entry s;
+    s.amount = t[0].amount(); s.rct = true; s.real_output = 0;
+    s.real_output_in_tx_index = t[0].m_internal_output_index;
+    s.mask = t[0].m_mask;
+    s.real_out_tx_key = get_tx_pub_key_from_extra(pay, t[0].m_pk_index);
+    s.real_out_additional_tx_keys = get_additional_tx_pub_keys_from_extra(pay);
+    tx_source_entry::output_entry oe; oe.first = 7777;
+    oe.second.dest = rct::pk2rct(t[0].get_public_key());
+    oe.second.mask = rct::commit(s.amount, s.mask);
+    s.outputs.push_back(oe);
+    s.is_pq = true; s.pq_ss = ss; s.pq_subaddr = t[0].m_subaddr_index;
+    account_public_address change_addr;
+    if (!get_pq_subaddress(vk, change_idx, change_addr)) { printf("FAIL: T2 state — change subaddress\n"); return false; }
+    account_base payee; payee.generate();
+    transaction spend;
+    if (!build(vk, wallet_accessor_test::subaddresses(v), {s},
+               {tx_destination_entry(1 * HRG, payee.get_keys().m_account_address, false),
+                tx_destination_entry(3 * HRG / 2, change_addr, true)},
+               boost::optional<account_public_address>(change_addr), spend))
+    { printf("FAIL: T2 state — setup spend\n"); return false; }
+    v.store();
+
+    // the cache is lost; the keys file is all that is left
+    boost::filesystem::remove(path_of("t2r"));
+    tools::wallet2 r(MAINNET, 1, true);
+    r.load(path_of("t2r"), PW);
+    if (r.is_pq_subaddress_spent({0, 0}))
+    { printf("FAIL: T2 state — setup: a fresh wallet already marks 0/0\n"); return false; }
+
+    wallet_accessor_test::scan(r, pay, 300);
+    if (r.is_pq_subaddress_spent({0, 0}))
+    { printf("FAIL: T2 state — a BQ payment from someone else marked the receiving subaddress as spent\n"); return false; }
+    wallet_accessor_test::scan(r, spend, 320);
+    tools::wallet2::transfer_container rt;
+    r.get_transfers(rt);
+    if (rt.size() != 2 || !rt[0].m_spent || rt[1].m_subaddr_index != change_idx)
+    { printf("FAIL: T2 state — setup: the rescan did not see the spend and its change (%zu transfers)\n", rt.size()); return false; }
+    if (!r.is_pq_subaddress_spent({0, 0}))
+    { printf("FAIL: T2 state — after losing its cache, the wallet no longer knows that 0/0 was spent from, "
+             "although the spend is on the chain\n"); return false; }
+    if (!r.is_pq_subaddress_spent(change_idx))
+    { printf("FAIL: T2 state — after losing its cache, the wallet no longer knows that 0/6 holds the change "
+             "of a BQ spend\n"); return false; }
+    if (r.is_pq_subaddress_spent(control))
+    { printf("FAIL: T2 state — the rescan marked a subaddress that was never used\n"); return false; }
+  }
+
+  printf("PASS: T2 state — the spent BQ subaddresses survive closing and reopening the wallet, a\n"
+         "      wallet with no BQ spend keeps writing the version-2 cache, and a wallet without its\n"
+         "      cache rebuilds the set from the chain (spent-from and change subaddresses, not a\n"
+         "      subaddress that merely received a payment)\n");
+  return true;
+}
+
 int main(int argc, char *argv[])
 {
   if (argc < 2) { printf("usage: %s <scratch directory>\n", argv[0]); return 2; }
@@ -384,6 +522,7 @@ int main(int argc, char *argv[])
   ok &= test_forged_commitment();
   ok &= test_blind_unlinkability();
   ok &= test_t2_refusals();
+  ok &= test_t2_state_survives();
   printf("\nRESULT: %s\n", ok ? "PASS" : "FAIL");
   return ok ? 0 : 1;
 }
