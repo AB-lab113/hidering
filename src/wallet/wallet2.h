@@ -1559,13 +1559,19 @@ private:
       }
       // Spec 2e / T2: the BQ subaddresses already committed to a spend. History, not key
       // material, so it lives in the cache and not in .keys — same reasoning as
-      // m_pq_subaddress_indices.
+      // m_pq_subaddress_indices. NOTE: this boost serializer only READS old caches; the cache
+      // the wallet writes is the binary one (BEGIN_SERIALIZE_OBJECT below, version 3), which is
+      // where the set must be for it to survive a reopen.
       a & m_pq_spent_subaddresses;
     }
 
     BEGIN_SERIALIZE_OBJECT()
       MAGIC_FIELD("monero wallet cache")
-      VERSION_FIELD(2)
+      // HIDERING spec 2e / T2: version 3 appends m_pq_spent_subaddresses. It is written only by a
+      // wallet that has committed a BQ subaddress to a spend; every other wallet keeps writing
+      // version 2, byte for byte as before, which older binaries still read. (When reading, the
+      // initial value is overwritten by the version stored in the cache.)
+      VERSION_FIELD(m_pq_spent_subaddresses.empty() ? 2 : 3)
       FIELD(m_blockchain)
       FIELD(m_transfers)
       FIELD(m_account_public_address)
@@ -1595,15 +1601,23 @@ private:
       if (version < 1)
       {
         m_has_ever_refreshed_from_node = false;
+        m_pq_spent_subaddresses.clear();
         return true;
       }
       FIELD(m_has_ever_refreshed_from_node)
       if (version < 2)
       {
         m_background_sync_data = background_sync_data_t{};
+        m_pq_spent_subaddresses.clear();
         return true;
       }
       FIELD(m_background_sync_data)
+      if (version < 3)
+      {
+        m_pq_spent_subaddresses.clear();
+        return true;
+      }
+      FIELD(m_pq_spent_subaddresses)
     END_SERIALIZE()
 
     /*!

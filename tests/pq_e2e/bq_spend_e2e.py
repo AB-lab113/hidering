@@ -50,7 +50,7 @@ XFAIL = os.environ.get("ZERO_CHANGE_XFAIL", "0") == "1"
 CRIT1_XFAIL = os.environ.get("CRIT1_XFAIL", "0") == "1"
 HAUT1_XFAIL = os.environ.get("HAUT1_XFAIL", "0") == "1"
 # the set of spent BQ subaddresses lost when the wallet is reopened or loses its cache
-T2STATE_XFAIL = os.environ.get("T2STATE_XFAIL", "1") == "1"
+T2STATE_XFAIL = os.environ.get("T2STATE_XFAIL", "0") == "1"
 # optional: a previous hidering-wallet-cli, to check that this build's caches still open in it
 OLD_WALLET_BIN = os.environ.get("OLD_WALLET_BIN", "")
 TOOL = os.environ.get("PQ_TOOL", "")

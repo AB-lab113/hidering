@@ -326,6 +326,12 @@ versionné de `wallet2` (le ladder `if (ver < N) return;`, `wallet2.h:1470-1529`
 `BOOST_CLASS_VERSION(tools::wallet2, 32)`. **Pas dans `.keys`** : c'est de l'historique, pas du
 matériel de clé — même raison que `m_pq_subaddress_indices` n'y est pas.
 
+> **Correction du 30 nov. 2026.** Le sérialiseur boost ne sert qu'à relire d'anciens caches : le
+> cache que le wallet écrit passe par le sérialiseur binaire (`BEGIN_SERIALIZE_OBJECT`), où
+> l'ensemble manquait. Il était donc perdu à chaque réouverture. Il y est désormais (version 3,
+> écrite seulement si l'ensemble n'est pas vide), et le wallet le reconstruit aussi en scannant la
+> chaîne. Voir `T2-STATE_spent_subaddresses_not_saved_2026-11-30.md`.
+
 ⚖ L'entrée est ajoutée **au moment de la construction de la transaction**, pas à sa confirmation.
 Une transaction construite puis abandonnée « brûle » la subaddress pour rien ; c'est le prix à
 payer pour qu'un plantage ou un double envoi ne puisse pas rouvrir un ensemble de liaison.

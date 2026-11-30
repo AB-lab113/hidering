@@ -2963,6 +2963,11 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
   // and its outputs already take the `amount == 0` branch below with their decoded mask.
   const bool pq_transparent_tx = cryptonote::outputs_stored_as_pseudo_rct(tx) && !miner_tx;
 
+  // Spec 2e / T2, rebuilt from the chain: the subaddresses this tx pays a BQ output of ours on.
+  // If the inputs below show that it also spends one of our BQ outputs, it is our own BQ spend
+  // and these outputs are its change, which the wallet marked as spent when it built the tx.
+  std::vector<cryptonote::subaddress_index> pq_received_subaddrs;
+
   while (!tx.vout.empty())
   {
     std::vector<size_t> outs;
@@ -3128,6 +3133,8 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
       {
 	THROW_WALLET_EXCEPTION_IF(tx.vout.size() <= o, error::wallet_internal_error, "wrong out in transaction: internal index=" +
 				  std::to_string(o) + ", total_outs=" + std::to_string(tx.vout.size()));
+        if (tx_scan_info[o].received && tx_scan_info[o].received_via_pq_untweak)
+          pq_received_subaddrs.push_back(tx_scan_info[o].received->index);
 
         auto kit = m_pub_keys.find(tx_scan_info[o].in_ephemeral.pub);
 	THROW_WALLET_EXCEPTION_IF(kit != m_pub_keys.end() && kit->second >= m_transfers.size(),
@@ -3313,6 +3320,7 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
   THROW_WALLET_EXCEPTION_IF(tx_money_got_in_outs.size() != tx_amounts_individual_outs.size(), error::wallet_internal_error, "Inconsistent size of output arrays");
 
   uint64_t tx_money_spent_in_ins = 0;
+  bool spends_our_bq_output = false; // spec 2e / T2, see pq_received_subaddrs
   // The line below is equivalent to "boost::optional<uint32_t> subaddr_account;", but avoids the GCC warning: ‘*((void*)& subaddr_account +4)’ may be used uninitialized in this function
   // It's a GCC bug with boost::optional, see https://gcc.gnu.org/bugzilla/show_bug.cgi?id=47679
   auto subaddr_account ([]()->boost::optional<uint32_t> {return boost::none;}());
@@ -3342,6 +3350,13 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
         subaddr_indices.insert(td.m_subaddr_index.minor);
         LOG_PRINT_L0("Spent money (BQ): " << print_money(amount) << ", with tx: " << txid);
         set_spent(pit->second, height);
+        // Spec 2e / T2: this spend reveals the authorisation key of the subaddress the output
+        // was received on. The wallet marks it when it builds a spend; marking it again here,
+        // from what the chain shows, is what lets a wallet that has lost its cache (restored
+        // from seed, .bin deleted) rebuild the set by rescanning, and keeps it right when the
+        // spend was built by another copy of the wallet.
+        mark_pq_subaddress_spent(td.m_subaddr_index);
+        spends_our_bq_output = true;
         if (!pool && !ignore_callbacks && 0 != m_callback)
           m_callback->on_money_spent(height, txid, tx, amount, tx, td.m_subaddr_index);
       }
@@ -3466,6 +3481,14 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
       }
     }
   }
+
+  // Spec 2e / T2 (R-b), rebuilt from the chain: the BQ outputs that our own BQ spend pays back
+  // to us are its change. A BQ payment from anyone else (no BQ output of ours spent) is not
+  // marked: that subaddress has revealed nothing yet. A self-payment inside a BQ spend is marked
+  // too, which only retires one more index.
+  if (spends_our_bq_output)
+    for (const auto &idx : pq_received_subaddrs)
+      mark_pq_subaddress_spent(idx);
 
   uint64_t fee = miner_tx ? 0 : tx.version == 1 ? tx_money_spent_in_ins - get_outs_money_amount(tx) : tx.rct_signatures.txnFee;
 
