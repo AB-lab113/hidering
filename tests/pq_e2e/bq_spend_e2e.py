@@ -15,6 +15,17 @@ next one):
 
 Balances of sender and destination are checked before and after every case.
 
+Consensus cases that an honest wallet cannot produce, driven through tests/pq_e2e/pq_spend_tool.cpp
+(hrg_pq_spend_tool, a test-only helper that submits a raw transaction and prints the daemon's verdict):
+
+  f  P3-CRIT-1  one BQ output, two spend paths. f1: a CLSAG ring spend of the BQ output (the
+                owner's x' = x + t signs, as Shor's would), then the wallet's post-quantum spend of
+                the same output. f2: the same two spends in the other order. The ring spend must be
+                rejected both times, the post-quantum spend accepted: else the output is spent twice.
+                Also: get_outs flags the BQ output pq_only (wallets must not take it as a decoy).
+  g  P3-HAUT-1  a post-quantum spend of a BQ output only 1 block deep must be rejected (minimum
+                spend age of 10 blocks, as for a ring input).
+
 No seed or secret key is ever printed: the wallet-creation output is parsed for the two public
 addresses and then discarded; later transcripts only ever show command output.
 """
@@ -24,6 +35,10 @@ WORK = os.environ["WORK"]
 WALLET_BIN = os.environ["WALLET_BIN"]
 RPC = "http://127.0.0.1:%s" % os.environ["RPC_PORT"]
 XFAIL = os.environ.get("ZERO_CHANGE_XFAIL", "0") == "1"
+# P3-CRIT-1 (ring spend of a BQ output accepted) and P3-HAUT-1 (no minimum age on the PQ path)
+CRIT1_XFAIL = os.environ.get("CRIT1_XFAIL", "1") == "1"
+HAUT1_XFAIL = os.environ.get("HAUT1_XFAIL", "1") == "1"
+TOOL = os.environ.get("PQ_TOOL", "")
 # change subaddress indices skipped (4, then 8) while every fee-loop attempt allocated one
 INDEX_XFAIL = os.environ.get("CHANGE_INDEX_XFAIL", "0") == "1"
 ATOMIC = 10 ** 12
@@ -630,6 +645,128 @@ def case_e(sender, recv, dest, miner):
 
 
 # ---------------------------------------------------------------------------------------------
+def tool(*args):
+    """Run hrg_pq_spend_tool; returns its stdout (it prints no secret)."""
+    import subprocess
+    p = subprocess.run([TOOL] + list(args), capture_output=True, text=True, timeout=600)
+    out = p.stdout + p.stderr
+    if p.returncode != 0:
+        raise RuntimeError("hrg_pq_spend_tool %s failed (rc %d): %s" % (args[0], p.returncode, out[-800:]))
+    return out
+
+
+def tool_copy(w, tag):
+    """The tool opens a COPY of the wallet: wallet-cli keeps a lock on the original."""
+    import shutil
+    w.cmd("save")
+    dst = "%s/toolcopy/%s_%s" % (WORK, w.name, tag)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(w.path, dst)
+    shutil.copyfile(w.path + ".keys", dst + ".keys")
+    return dst
+
+
+def primary_bq_gidx(copy):
+    out = tool("info", "--wallet", copy)
+    rows = re.findall(r"^BQ gidx=(\d+) amount=(\d+) height=(\d+) spent=(\d) subaddr=(\d+),(\d+)$", out, re.M)
+    live = [(int(g), int(a), int(h)) for g, a, h, sp, ma, mi in rows if sp == "0" and ma == "0" and mi == "0"]
+    if len(live) != 1:
+        raise RuntimeError("expected one unspent BQ output on the primary address, tool printed: %s" % out[-1500:])
+    return live[0]
+
+
+def tool_result(out):
+    m = re.search(r"^RESULT (accepted|rejected)(.*)$", out, re.M)
+    if not m:
+        raise RuntimeError("hrg_pq_spend_tool printed no RESULT: %s" % out[-800:])
+    return m.group(1) == "accepted", m.group(2).strip()
+
+
+def mined_height(txid):
+    """Block height of a mined tx, None while it is in the pool or unknown."""
+    t = (other_rpc("/get_transactions", {"txs_hashes": [txid]}).get("txs") or [{}])[0]
+    return None if t.get("in_pool", True) else t.get("block_height")
+
+
+def get_out(gidx):
+    return other_rpc("/get_outs", {"outputs": [{"amount": 0, "index": gidx}], "get_txid": False})["outs"][0]
+
+
+def case_f(w1, w2, dest, miner):
+    log("\n== case f: P3-CRIT-1 — one BQ output, a ring spend and a post-quantum spend ==")
+    daemon = RPC[len("http://"):]
+    for w in (w1, w2):
+        w.refresh()
+
+    # f1: ring spend first, then the wallet's post-quantum spend
+    c1 = tool_copy(w1, "f1")
+    gidx, amount, h = primary_bq_gidx(c1)
+    log("  f1: BQ output gidx %d, %s HRG, height %d" % (gidx, fmt(amount), h))
+    o = get_out(gidx)
+    expect(o.get("pq_only", False) is True, "f: get_outs flags the BQ output pq_only (got %s)" % o.get("pq_only"), CRIT1_XFAIL)
+    check(get_out(0).get("pq_only", False) is False, "f: get_outs does not flag a classic output (gidx 0)")
+    acc, why = tool_result(tool("ring", "--wallet", c1, "--gidx", str(gidx), "--daemon", daemon, "--dest", dest.addr))
+    log("  f1: ring spend of the BQ output -> %s %s" % ("ACCEPTED" if acc else "rejected", why))
+    if not acc:
+        log("  daemon: %s" % "\n          ".join(daemon_log_lines(r"BQ output|Ring member")[-2:]))
+    expect(not acc, "f1: a ring spend of a BQ output is rejected", CRIT1_XFAIL)
+    if acc:
+        mine(1, miner.addr)
+    out = w1.cmd("transfer %s 5" % dest.addr, confirm="y")
+    txid = txid_of(out)
+    if check(txid is not None and input_kinds(txid) == ["key_pq"], "f1: the owner's post-quantum spend of the same output is accepted"):
+        mine(1, miner.addr)
+        if acc:
+            ring_txid = re.search(r"txid=([0-9a-f]{64})", why).group(1)
+            log("  DOUBLE SPEND: BQ output %d spent by ring tx %s (block %s) AND by post-quantum tx %s (block %s)"
+                % (gidx, ring_txid, mined_height(ring_txid), txid, mined_height(txid)))
+    else:
+        cli, loc = error_lines(w1, out)
+        log("  CLI: %s\n  log: %s" % (cli, "\n       ".join(loc)))
+
+    # f2: the wallet's post-quantum spend first, then a ring spend of the same output
+    c2 = tool_copy(w2, "f2")
+    gidx2, amount2, h2 = primary_bq_gidx(c2)
+    log("  f2: BQ output gidx %d, %s HRG, height %d" % (gidx2, fmt(amount2), h2))
+    out = w2.cmd("transfer %s 5" % dest.addr, confirm="y")
+    txid2 = txid_of(out)
+    if not check(txid2 is not None and input_kinds(txid2) == ["key_pq"], "f2: post-quantum spend of the BQ output accepted"):
+        cli, loc = error_lines(w2, out)
+        log("  CLI: %s\n  log: %s" % (cli, "\n       ".join(loc)))
+        return
+    mine(1, miner.addr)
+    acc2, why2 = tool_result(tool("ring", "--wallet", c2, "--gidx", str(gidx2), "--daemon", daemon, "--dest", dest.addr))
+    log("  f2: ring spend of the already PQ-spent output -> %s %s" % ("ACCEPTED" if acc2 else "rejected", why2))
+    if not acc2:
+        log("  daemon: %s" % "\n          ".join(daemon_log_lines(r"BQ output|Ring member")[-2:]))
+    expect(not acc2, "f2: a ring spend of an already PQ-spent BQ output is rejected", CRIT1_XFAIL)
+    if acc2:
+        mine(1, miner.addr)
+        ring_txid = re.search(r"txid=([0-9a-f]{64})", why2).group(1)
+        log("  DOUBLE SPEND: BQ output %d spent by post-quantum tx %s (block %s) AND by ring tx %s (block %s)"
+            % (gidx2, txid2, mined_height(txid2), ring_txid, mined_height(ring_txid)))
+    mine(11, miner.addr)
+
+
+def case_g(w, dest, miner):
+    log("\n== case g: P3-HAUT-1 — post-quantum spend of a 1-block-old BQ output ==")
+    out = miner.cmd("transfer %s 20" % w.bq_addr, confirm="y")
+    if not txid_of(out):
+        raise RuntimeError("funding %s failed" % w.name)
+    mine(1, miner.addr)
+    miner.refresh(); w.refresh()
+    c = tool_copy(w, "g")
+    gidx, amount, h = primary_bq_gidx(c)
+    log("  BQ output gidx %d, %s HRG, height %d, chain height %d" % (gidx, fmt(amount), h, height()))
+    acc, why = tool_result(tool("pq", "--wallet", c, "--gidx", str(gidx), "--daemon", RPC[len("http://"):], "--dest", dest.addr))
+    log("  post-quantum spend at depth %d -> %s %s" % (height() - h, "ACCEPTED" if acc else "rejected", why))
+    if not acc:
+        log("  daemon: %s" % "\n          ".join(daemon_log_lines(r"too young|still locked|PQ input")[-2:]))
+    expect(not acc, "g: a post-quantum spend of an output younger than 10 blocks is rejected", HAUT1_XFAIL)
+    mine(12, miner.addr)
+
+
+# ---------------------------------------------------------------------------------------------
 def main():
     os.makedirs(WORK + "/wallets"); os.makedirs(WORK + "/logs")
     log("regtest height %d" % height())
@@ -639,7 +776,10 @@ def main():
         miner = Wallet("miner", bq=False); wallets.append(miner)
         dst_c = Wallet("dest_classic", bq=False); wallets.append(dst_c)
         dst_q = Wallet("dest_bq", bq=True); wallets.append(dst_q)
-        cases = os.environ.get("CASES", "a b1 b2 c d e").split()
+        cases = os.environ.get("CASES", "a b1 b2 c d e f g").split()
+        if ("f" in cases or "g" in cases) and not (TOOL and os.access(TOOL, os.X_OK)):
+            log("BENCH: cases f/g need hrg_pq_spend_tool (PQ_TOOL=%r)" % TOOL)
+            return 2
         senders, funded = {}, []   # funded: (wallet, address to fund)
         for case in [c for c in cases if c in ("a", "b1", "b2")]:
             for label in ("classic", "bq"):
@@ -654,6 +794,13 @@ def main():
             for label in ("sweep", "xfer"):
                 w = Wallet("s_d_%s" % label, bq=False); wallets.append(w)
                 senders[("d", label)] = w; funded.append((w, w.addr))
+        if "f" in cases:
+            for label in ("f1", "f2"):
+                w = Wallet("s_%s_bq" % label, bq=True); wallets.append(w)
+                senders[("f", label)] = w; funded.append((w, w.bq_addr))
+        if "g" in cases:
+            # funded inside case g, one block before the spend attempt
+            senders[("g", "sender")] = Wallet("s_g_bq", bq=True); wallets.append(senders[("g", "sender")])
         if "e" in cases:
             # funded separately below: one 20 HRG output on its B... AND one on its BQ... address
             senders[("e", "sender")] = Wallet("s_e_hybrid", bq=True); wallets.append(senders[("e", "sender")])
@@ -711,6 +858,11 @@ def main():
             case_d(senders[("d", "sweep")], senders[("d", "xfer")], dst_c, miner)
         if ("e", "sender") in senders:
             case_e(senders[("e", "sender")], senders[("e", "recv")], dst_c, miner)
+        if ("f", "f1") in senders:
+            case_f(senders[("f", "f1")], senders[("f", "f2")], dst_c, miner)
+            rct_invariant("after case f")
+        if ("g", "sender") in senders:
+            case_g(senders[("g", "sender")], dst_c, miner)
     finally:
         for w in wallets:
             w.close()

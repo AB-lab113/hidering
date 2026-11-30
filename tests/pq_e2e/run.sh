@@ -21,13 +21,18 @@
 #
 # Known-defect flags (both fixed, default 0): ZERO_CHANGE_XFAIL (zero-change BQ spend refused), CHANGE_INDEX_XFAIL
 # (change subaddress indices skipped). Set to 1 to turn those failures into "expected failures" when
-# testing an unfixed build. Optional: CASES="a b1 b2 c d e" (subset), E2E_WALLET_LOGLEVEL (wallet log level).
+# testing an unfixed build. Open defects, default 1: CRIT1_XFAIL (P3-CRIT-1, a BQ output spendable by a ring
+# AND by the post-quantum path), HAUT1_XFAIL (P3-HAUT-1, no minimum spend age on the post-quantum path).
+# Optional: CASES="a b1 b2 c d e f g" (subset), E2E_WALLET_LOGLEVEL (wallet log level), E2E_DAEMON_LOGLEVEL
+# (daemon log level; "0,verify:ERROR" shows why the daemon rejects a transaction).
+# Cases f and g need the test helper hrg_pq_spend_tool (PQ_TOOL, default: the build's tests/pq_e2e).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN_DIR="${BIN_DIR:-$REPO/build/release/bin}"
 DAEMON="$BIN_DIR/hideringd"
 WALLET="$BIN_DIR/hidering-wallet-cli"
+PQ_TOOL="${PQ_TOOL:-$BIN_DIR/../tests/pq_e2e/hrg_pq_spend_tool}"
 P2P_PORT="${P2P_PORT:-47740}"
 RPC_PORT="${RPC_PORT:-47741}"
 
@@ -63,7 +68,7 @@ trap 'exit 143' TERM
 
 echo "bench: $WORK  (daemon $DAEMON, rpc 127.0.0.1:$RPC_PORT, offline, no peers)"
 "$DAEMON" --regtest --offline --fixed-difficulty 1 --non-interactive \
-  --data-dir "$WORK/data" --log-file "$WORK/daemon.log" --log-level 0 \
+  --data-dir "$WORK/data" --log-file "$WORK/daemon.log" --log-level "${E2E_DAEMON_LOGLEVEL:-0}" \
   --p2p-bind-ip 127.0.0.1 --p2p-bind-port "$P2P_PORT" \
   --rpc-bind-ip 127.0.0.1 --rpc-bind-port "$RPC_PORT" \
   --no-zmq --no-igd --out-peers 0 --in-peers 0 --disable-dns-checkpoints \
@@ -79,7 +84,8 @@ curl -fsS "http://127.0.0.1:$RPC_PORT/get_info" >/dev/null || { echo "BENCH: dae
 
 set +e
 WORK="$WORK" WALLET_BIN="$WALLET" RPC_PORT="$RPC_PORT" ZERO_CHANGE_XFAIL="${ZERO_CHANGE_XFAIL:-0}" \
-  CHANGE_INDEX_XFAIL="${CHANGE_INDEX_XFAIL:-0}" \
+  CHANGE_INDEX_XFAIL="${CHANGE_INDEX_XFAIL:-0}" CRIT1_XFAIL="${CRIT1_XFAIL:-1}" HAUT1_XFAIL="${HAUT1_XFAIL:-1}" \
+  PQ_TOOL="$PQ_TOOL" \
   python3 -u "$REPO/tests/pq_e2e/bq_spend_e2e.py"
 rc=$?
 set -e
