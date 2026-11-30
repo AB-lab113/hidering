@@ -47,10 +47,16 @@ sortie, clé révélée, ouverture de l'engagement de montant, conservation mon�
 
 ## 4. Matrice de défaillance
 
+> **Correction du 30 nov. 2026.** Cette matrice ne considérait que la voie post-quantique. Une
+> sortie BQ était aussi dépensable en anneau (P3-CRIT-1), ce qui rendait fausse la ligne
+> « Ed25519 cassé par Shor » ; c'est corrigé dans le consensus (une seule voie par sortie) et
+> annoté dans la ligne. Les numéros de ligne cités dans ce document renvoient à l'arbre du
+> 22 septembre.
+
 | Hypothèse de défaillance | Ce que l'attaquant obtient | Ce qui l'arrête | Résultat |
 |---|---|---|---|
 | **liboqs cassé ou fuyant** (défaut d'implémentation ML-DSA, fuite de la clé secrète d'identité par canal auxiliaire), attaquant **classique** | il peut satisfaire (c) et (d) | **(d2) seul** : il lui manque la clé à usage unique `x'`, qui dépend de la clé de dépense Ed25519 du destinataire | **Pas de vol.** |
-| **Ed25519 cassé par Shor** (attaquant quantique, liboqs sain) | `x'` à partir de la clé publique `P'` révélée : (d2) satisfait | **(d)** : il lui faut la clé secrète ML-DSA d'identité de la (sous-)adresse, dérivée de `pq_root` et jamais publiée. **(c)** l'arrête aussi tant que la clé d'autorisation de cette (sous-)adresse n'a jamais été révélée | **Pas de vol**, tant que ML-DSA tient (voir §7). |
+| **Ed25519 cassé par Shor** (attaquant quantique, liboqs sain) | `x'` à partir de la clé publique `P'` révélée : (d2) satisfait | **(d)** : il lui faut la clé secrète ML-DSA d'identité de la (sous-)adresse, dérivée de `pq_root` et jamais publiée. **(c)** l'arrête aussi tant que la clé d'autorisation de cette (sous-)adresse n'a jamais été révélée. **Voie anneau** : fermée aux sorties BQ depuis le correctif P3-CRIT-1 (30 nov. 2026) | **Pas de vol**, tant que ML-DSA tient (voir §7). ⚠️ **Faux avant le 30 nov. 2026** : avec `x'`, l'attaquant dépensait la sortie BQ en anneau (CLSAG), voie qui ne vérifie rien de post-quantique. Voir `P3-CRIT-1_two_spend_paths_2026-11-30.md`. |
 | **ML-KEM fuyant** (fuite de la clé secrète ML-KEM, défaut d'implémentation) | le secret partagé `ss` de chaque sortie BQ de l'adresse : il peut les **détecter**, dériver leur tweak et leur facteur d'aveuglement, donc les **relier** entre elles et à l'adresse | (d) et (d2) : `ss` ne donne ni la clé ML-DSA d'identité (dérivée de `pq_root`, indépendante de ML-KEM), ni `x'` (qui exige la clé de dépense) | **Atteinte à la confidentialité et à la non-associabilité des sorties. Pas de vol.** |
 
 **Transactions hybrides** (entrées en anneau + entrées BQ) : les entrées en anneau restent

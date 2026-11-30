@@ -530,6 +530,9 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       bool unlocked;
       uint64_t height;
       crypto::hash txid;
+      // HIDERING P3-CRIT-1: a BQ output, spendable only through the post-quantum path. A ring
+      // containing it is rejected, so a wallet must never pick it as a decoy.
+      bool pq_only = false;
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE_VAL_POD_AS_BLOB(key)
@@ -537,6 +540,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(unlocked)
         KV_SERIALIZE(height)
         KV_SERIALIZE_VAL_POD_AS_BLOB(txid)
+        KV_SERIALIZE_OPT(pq_only, false)
       END_KV_SERIALIZE_MAP()
     };
 
@@ -574,6 +578,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
       bool unlocked;
       uint64_t height;
       std::string txid;
+      bool pq_only = false;   // HIDERING P3-CRIT-1, see COMMAND_RPC_GET_OUTPUTS_BIN::outkey
 
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE(key)
@@ -581,6 +586,7 @@ inline const std::string get_rpc_status(const bool trusted_daemon, const std::st
         KV_SERIALIZE(unlocked)
         KV_SERIALIZE(height)
         KV_SERIALIZE(txid)
+        KV_SERIALIZE_OPT(pq_only, false)
       END_KV_SERIALIZE_MAP()
     };
 

@@ -973,6 +973,7 @@ namespace cryptonote
       outkey.mask = epee::string_tools::pod_to_hex(i.mask);
       outkey.unlocked = i.unlocked;
       outkey.height = i.height;
+      outkey.pq_only = i.pq_only;
       if (req.get_txid)
         outkey.txid = epee::string_tools::pod_to_hex(i.txid);
     }

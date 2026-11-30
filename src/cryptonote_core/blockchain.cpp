@@ -233,6 +233,18 @@ bool Blockchain::scan_outputkeys_for_indexes(size_t tx_version, const txin_to_ke
           MERROR_VER("Failed to handle_output for output no = " << count << ", with absolute offset " << i);
           return false;
         }
+
+        // HIDERING P3-CRIT-1 (2026-11-30): a BQ output never sits in a ring, as the real member or
+        // as a decoy. Its owner can sign a CLSAG with its one-time secret x' (and so can anyone who
+        // recovers x' from P' with Shor), and a ring spend inscribes the real key image x'*Hp(P'),
+        // which the post-quantum path never looks at: two paths, two key images, one output spent
+        // twice. Since a ring hides which member is spent, the only rule that closes the ring path
+        // for BQ outputs is to keep them out of rings altogether. Same predicate as the PQ path.
+        if (tx_in_to_key.amount == 0 && get_bq_output_bind_tag(i, output_index.height, nullptr))
+        {
+          MERROR_VER("Ring member " << count << " (global index " << i << ") is a BQ output: BQ outputs are spendable only through the post-quantum path");
+          return false;
+        }
       }
       catch (...)
       {
@@ -2312,8 +2324,15 @@ bool Blockchain::get_outs(const COMMAND_RPC_GET_OUTPUTS_BIN::request& req, COMMA
       return false;
     }
     const uint8_t hf_version = m_hardfork->get_current_version();
-    for (const auto &t: data)
-      res.outs.push_back({t.pubkey, t.commitment, is_tx_spendtime_unlocked(t.unlock_time, hf_version), t.height, crypto::null_hash});
+    for (size_t k = 0; k < data.size(); ++k)
+    {
+      const auto &t = data[k];
+      // HIDERING P3-CRIT-1: tell wallets which outputs may not be used as decoys (a ring that
+      // contains a BQ output is rejected). The real output of a wallet's own BQ spend is still
+      // reported as such, with its true lock state: only decoy selection reads pq_only.
+      const bool pq_only = amounts[k] == 0 && get_bq_output_bind_tag(offsets[k], t.height, nullptr);
+      res.outs.push_back({t.pubkey, t.commitment, is_tx_spendtime_unlocked(t.unlock_time, hf_version), t.height, crypto::null_hash, pq_only});
+    }
 
     if (req.get_txid)
     {
@@ -2329,6 +2348,50 @@ bool Blockchain::get_outs(const COMMAND_RPC_GET_OUTPUTS_BIN::request& req, COMMA
     return false;
   }
   return true;
+}
+//------------------------------------------------------------------
+// HIDERING P3-CRIT-1 (2026-11-30): the ONE predicate that decides which spend path an output
+// belongs to. An output is a BQ output iff
+//   (1) it was created in a block where HF_VERSION_PQ rules applied, and
+//   (2) its creating transaction publishes a binding tag (TX_EXTRA_TAG_PQ_BIND) for it.
+// A BQ output is spendable ONLY through the post-quantum path (txin_to_key_pq, check_tx_inputs)
+// and may never be a ring member (scan_outputkeys_for_indexes); every other output is spendable
+// ONLY in a ring. Both paths call this function, so no output can be spendable through both.
+// On a found tag, *bind_tag (if given) receives it for check (c).
+//
+// (1) costs nothing below the fork height, so the live chain pays no DB read for it. (2) reads
+// the creating transaction: a parse failure or a missing tag means "classic", on both paths alike.
+bool Blockchain::get_bq_output_bind_tag(uint64_t global_index, uint64_t creation_height, crypto::hash *bind_tag) const
+{
+  if (creation_height < m_hardfork->get_earliest_ideal_height_for_version(HF_VERSION_PQ))
+    return false;
+  if (creation_height > m_db->height() || m_hardfork->get(creation_height) < HF_VERSION_PQ)
+    return false;
+  try
+  {
+    const tx_out_index toi = m_db->get_output_tx_and_index((uint64_t)0, global_index);
+    const transaction origin_tx = m_db->get_pruned_tx(toi.first);
+    std::vector<tx_extra_field> fields;
+    if (!parse_tx_extra(origin_tx.extra, fields))
+      return false;
+    for (const tx_extra_field &f : fields)
+    {
+      if (f.type() != typeid(tx_extra_pq_bind))
+        continue;
+      const tx_extra_pq_bind &b = boost::get<tx_extra_pq_bind>(f);
+      if (b.output_index == toi.second)
+      {
+        if (bind_tag)
+          *bind_tag = b.bind_tag;
+        return true;
+      }
+    }
+  }
+  catch (const std::exception &e)
+  {
+    return false;
+  }
+  return false;
 }
 //------------------------------------------------------------------
 void Blockchain::get_output_key_mask_unlocked(const uint64_t& amount, const uint64_t& index, crypto::public_key& key, rct::key& mask, bool& unlocked) const
@@ -3450,6 +3513,37 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
           tvc.m_verifivation_failed = true;
           return false;
         }
+        // P3-CRIT-1 (2026-11-30): ONE spend path per output. This path spends BQ outputs and
+        // nothing else; get_bq_output_bind_tag is the predicate both paths share (the ring path
+        // refuses the very same outputs in scan_outputkeys_for_indexes). An output created before
+        // HF_VERSION_PQ, or without a binding tag, is a classic output: ring only. That also closes
+        // the "prepared today" case: a 0x08 tag written on the live chain never makes an output
+        // spendable here.
+        crypto::hash stored_bind;
+        if (!get_bq_output_bind_tag(in.spent_output_index, od.height, &stored_bind))
+        {
+          MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input spends output " << in.spent_output_index
+                     << ", which is not a BQ output (no binding tag, or created before HF_VERSION_PQ)");
+          tvc.m_verifivation_failed = true;
+          return false;
+        }
+        // P3-HAUT-1 (2026-11-30): the same age and lock rules as a ring input — the output's
+        // creating transaction must be unlocked (coinbase: 60 blocks) and the output at least
+        // CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE blocks deep (check_tx_inputs, "too young", for rings).
+        if (!is_tx_spendtime_unlocked(od.unlock_time, hf_version))
+        {
+          MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input spends output " << in.spent_output_index
+                     << " whose creating transaction is still locked (unlock_time " << od.unlock_time << ")");
+          tvc.m_verifivation_failed = true;
+          return false;
+        }
+        if (od.height + CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE > m_db->height())
+        {
+          MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input spends output " << in.spent_output_index
+                     << " which is too young (height " << od.height << ", chain height " << m_db->height() << ")");
+          tvc.m_verifivation_failed = true;
+          return false;
+        }
         // ... and is not already spent (synthetic key image in the shared spent-key DB)
         if (have_tx_keyimg_as_spent(get_pq_input_key_image(in.real_output_key)))
         {
@@ -3485,35 +3579,9 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
           tvc.m_verifivation_failed = true;
           return false;
         }
-        // (c) the on-chain binding tag commits real_output_key to this dsa_pk. Retrieve the
-        // bind_tag published in the output's CREATING tx (TX_EXTRA_TAG_PQ_BIND, that output's
-        // local index) and compare to the recomputed expected value.
-        crypto::hash stored_bind;
-        bool found_bind = false;
-        try
-        {
-          const tx_out_index toi = m_db->get_output_tx_and_index((uint64_t)0, in.spent_output_index);
-          transaction origin_tx = m_db->get_pruned_tx(toi.first);
-          std::vector<tx_extra_field> origin_fields;
-          if (parse_tx_extra(origin_tx.extra, origin_fields))
-          {
-            for (const tx_extra_field &f : origin_fields)
-            {
-              if (f.type() == typeid(tx_extra_pq_bind))
-              {
-                const tx_extra_pq_bind &b = boost::get<tx_extra_pq_bind>(f);
-                if (b.output_index == toi.second) { stored_bind = b.bind_tag; found_bind = true; break; }
-              }
-            }
-          }
-        }
-        catch (const std::exception &e) { found_bind = false; }
-        if (!found_bind)
-        {
-          MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input: no on-chain binding tag for output " << in.spent_output_index);
-          tvc.m_verifivation_failed = true;
-          return false;
-        }
+        // (c) the on-chain binding tag commits real_output_key to this dsa_pk. stored_bind is the
+        // bind_tag published in the output's CREATING tx (TX_EXTRA_TAG_PQ_BIND, that output's local
+        // index), found above by get_bq_output_bind_tag; compare it to the recomputed value.
         // Spec 2e §3.2 — this IS the C-1 binding. The revealed authorisation key must open the
         // commitment the CREATOR of the output put in the binding tag; that commitment came
         // from the recipient's address, which only the payer ever saw. The validator never

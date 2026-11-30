@@ -36,8 +36,8 @@ WALLET_BIN = os.environ["WALLET_BIN"]
 RPC = "http://127.0.0.1:%s" % os.environ["RPC_PORT"]
 XFAIL = os.environ.get("ZERO_CHANGE_XFAIL", "0") == "1"
 # P3-CRIT-1 (ring spend of a BQ output accepted) and P3-HAUT-1 (no minimum age on the PQ path)
-CRIT1_XFAIL = os.environ.get("CRIT1_XFAIL", "1") == "1"
-HAUT1_XFAIL = os.environ.get("HAUT1_XFAIL", "1") == "1"
+CRIT1_XFAIL = os.environ.get("CRIT1_XFAIL", "0") == "1"
+HAUT1_XFAIL = os.environ.get("HAUT1_XFAIL", "0") == "1"
 TOOL = os.environ.get("PQ_TOOL", "")
 # change subaddress indices skipped (4, then 8) while every fee-loop attempt allocated one
 INDEX_XFAIL = os.environ.get("CHANGE_INDEX_XFAIL", "0") == "1"

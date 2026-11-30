@@ -1279,6 +1279,19 @@ namespace cryptonote
      *
      * @return false if any keys are not found or any inputs are not unlocked, otherwise true
      */
+    /**
+     * @brief HIDERING P3-CRIT-1: whether an output is a BQ output (spendable ONLY through the
+     * post-quantum path, never a ring member); on success *bind_tag, if given, gets its tag
+     *
+     * @param global_index the output's index in the RingCT (amount 0) bucket
+     * @param creation_height the height of the block that created it
+     * @param bind_tag optional, receives the output's binding tag
+     *
+     * @return true iff the output was created under HF_VERSION_PQ rules and its creating
+     * transaction publishes a binding tag for it
+     */
+    bool get_bq_output_bind_tag(uint64_t global_index, uint64_t creation_height, crypto::hash *bind_tag) const;
+
     template<class visitor_t>
     inline bool scan_outputkeys_for_indexes(size_t tx_version, const txin_to_key& tx_in_to_key, visitor_t &vis, const crypto::hash &tx_prefix_hash, uint64_t* pmax_related_block_height = NULL) const;
 

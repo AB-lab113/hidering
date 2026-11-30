@@ -21,7 +21,7 @@
 #
 # Known-defect flags (both fixed, default 0): ZERO_CHANGE_XFAIL (zero-change BQ spend refused), CHANGE_INDEX_XFAIL
 # (change subaddress indices skipped). Set to 1 to turn those failures into "expected failures" when
-# testing an unfixed build. Open defects, default 1: CRIT1_XFAIL (P3-CRIT-1, a BQ output spendable by a ring
+# testing an unfixed build. Also fixed, default 0: CRIT1_XFAIL (P3-CRIT-1, a BQ output spendable by a ring
 # AND by the post-quantum path), HAUT1_XFAIL (P3-HAUT-1, no minimum spend age on the post-quantum path).
 # Optional: CASES="a b1 b2 c d e f g" (subset), E2E_WALLET_LOGLEVEL (wallet log level), E2E_DAEMON_LOGLEVEL
 # (daemon log level; "0,verify:ERROR" shows why the daemon rejects a transaction).
@@ -84,7 +84,7 @@ curl -fsS "http://127.0.0.1:$RPC_PORT/get_info" >/dev/null || { echo "BENCH: dae
 
 set +e
 WORK="$WORK" WALLET_BIN="$WALLET" RPC_PORT="$RPC_PORT" ZERO_CHANGE_XFAIL="${ZERO_CHANGE_XFAIL:-0}" \
-  CHANGE_INDEX_XFAIL="${CHANGE_INDEX_XFAIL:-0}" CRIT1_XFAIL="${CRIT1_XFAIL:-1}" HAUT1_XFAIL="${HAUT1_XFAIL:-1}" \
+  CHANGE_INDEX_XFAIL="${CHANGE_INDEX_XFAIL:-0}" CRIT1_XFAIL="${CRIT1_XFAIL:-0}" HAUT1_XFAIL="${HAUT1_XFAIL:-0}" \
   PQ_TOOL="$PQ_TOOL" \
   python3 -u "$REPO/tests/pq_e2e/bq_spend_e2e.py"
 rc=$?
