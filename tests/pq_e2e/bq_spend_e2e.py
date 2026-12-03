@@ -34,8 +34,11 @@ Wallet state:
                 seed). A never-used subaddress must still be handed out, so the refusals cannot
                 come from a locked wallet.
 
-With OLD_WALLET_BIN set: the classic and BQ destination wallets, whose caches this build wrote
-and which never spent a BQ output, must open in that previous binary with the same balance.
+With OLD_WALLET_BIN set: the case-d wallets, whose caches this build wrote and which only ever saw
+classic transactions, must open in that previous binary with the same balance. Every wallet in use
+today is such a wallet (HFv16 has never been active). Since PQ-4 the previous binary is level 3: a
+cache holding a level-5 BQ transaction (sent or received) is not for it, so the destination
+wallets and the case-h sender are only reported, as information.
 
 No seed or secret key is ever printed: the wallet-creation output is parsed for the two public
 addresses and then discarded; later transcripts only ever show command output.
@@ -119,7 +122,7 @@ class Wallet:
         if not m:
             raise RuntimeError("%s: wallet creation failed (output withheld: it may contain a seed)" % name)
         self.addr = m.group(1)
-        mq = re.search(r"Post-quantum BQ\.\.\. address: (BQ[1-9A-HJ-NP-Za-km-z]{1500,2200})", created)
+        mq = re.search(r"Post-quantum BQ\.\.\. address: (BQ[1-9A-HJ-NP-Za-km-z]{1500,})", created)
         self.bq_addr = mq.group(1) if mq else None
         if bq and not self.bq_addr:
             raise RuntimeError("%s: --bq-wallet did not produce a BQ... address" % name)
@@ -287,7 +290,7 @@ def rct_invariant(when):
 
 
 def short(out):
-    """Command output on one line, BQ addresses abbreviated (they are ~1770 characters)."""
+    """Command output on one line, BQ addresses abbreviated (they are ~2300 characters since PQ-4)."""
     out = re.sub(r"(BQ[1-9A-HJ-NP-Za-km-z]{12})[1-9A-HJ-NP-Za-km-z]{1000,}", r"\1...", out)
     out = PROMPT_RE.sub("", re.sub(r"\[wallet [^\]\n]*\]:\s*", " ", out))
     return " ".join(out.split())[:600]
@@ -848,8 +851,10 @@ def case_h(w, dest, miner):
 
 
 def compat_old_binary(wallets):
-    """Caches written by this build, for wallets that never spent a BQ output, must still open
-    in the previous binary (cache version 2): every wallet in use today is such a wallet."""
+    """Caches written by this build, for wallets that only ever saw classic transactions, must
+    still open in the previous binary (cache version 2): every wallet in use today is such a
+    wallet. (Before PQ-4 the destination wallets were checked here; they hold BQ transactions,
+    which a level-3 binary cannot read since the move to ML-KEM-1024 / ML-DSA-87.)"""
     log("\n== compat: caches written by this build, opened by the previous binary ==")
     log("  previous binary: %s" % OLD_WALLET_BIN)
     for w in wallets:
@@ -967,16 +972,23 @@ def main():
         if ("h", "sender") in senders:
             case_h(senders[("h", "sender")], dst_c, miner)
         if OLD_WALLET_BIN:
-            compat_old_binary([dst_c, dst_q])
+            classic_only = [senders[("d", l)] for l in ("sweep", "xfer") if ("d", l) in senders]
+            if classic_only:
+                compat_old_binary(classic_only)
+            else:
+                log("\n== compat: skipped (needs case d, whose wallets only see classic transactions) ==")
+            # information only: these caches hold level-5 BQ transactions (received, or a BQ spend
+            # recorded in cache version 3), which binaries before PQ-4 cannot read
+            info = [(dst_c, "received BQ transactions"), (dst_q, "received BQ transactions")]
             if ("h", "sender") in senders:
-                # information only: a cache that records a BQ spend (version 3) is not for older binaries
-                w = senders[("h", "sender")]
+                info.append((senders[("h", "sender")], "cache with a BQ spend"))
+            for w, what in info:
                 try:
                     w.reopen(binary=OLD_WALLET_BIN)
-                    log("  info: %s (cache with a BQ spend) opens in the previous binary" % w.name)
+                    log("  info: %s (%s) opens in the previous binary" % (w.name, what))
                 except RuntimeError as e:
-                    log("  info: %s (cache with a BQ spend) does not open in the previous binary: %s"
-                        % (w.name, " | ".join(l for l in str(e).splitlines() if re.search(r"rror|ail", l))[:300]))
+                    log("  info: %s (%s) does not open in the previous binary: %s"
+                        % (w.name, what, " | ".join(l for l in str(e).splitlines() if re.search(r"rror|ail", l))[:300]))
     finally:
         for w in wallets:
             w.close()

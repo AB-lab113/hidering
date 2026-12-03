@@ -201,14 +201,14 @@ namespace cryptonote
   // appear once hf_version >= HF_VERSION_PQ.
   struct tx_extra_pq_sig
   {
-    crypto::pqc::pq_tx_sig sig; // pk(1952) || sig(3309) = 5261 bytes
+    crypto::pqc::pq_tx_sig sig; // pk(2592) || sig(4627) = 7219 bytes
 
     BEGIN_SERIALIZE()
       FIELD(sig)
     END_SERIALIZE()
   };
 
-  // One per BQ... output. Layout: [ 0x07 | output_index:varint | sel_tag:8 | ct:1088 ].
+  // One per BQ... output. Layout: [ 0x07 | output_index:varint | sel_tag:8 | ct:1568 ].
   //
   // Decision 4 (design 2b, option B3) added output_index and sel_tag to what was a bare
   // ciphertext blob. sel_tag is the blinded selection tag (pqc.h, pqc_compute_sel_tag) that
@@ -221,7 +221,7 @@ namespace cryptonote
   {
     uint64_t output_index;
     crypto::pqc::bq_sel_tag sel_tag;  // 8 bytes
-    crypto::pqc::kyber_ciphertext ct; // 1088 bytes
+    crypto::pqc::kyber_ciphertext ct; // 1568 bytes
 
     BEGIN_SERIALIZE()
       VARINT_FIELD(output_index)
@@ -232,7 +232,7 @@ namespace cryptonote
 
   // HIDERING Phase 5 (HFv16, Option-2-transparent / A1) — per-output post-quantum
   // binding tag. For a BQ... output at local index `output_index` in this tx, bind_tag
-  // commits the one-time output key P'_i to the per-output ML-DSA-65 public key that
+  // commits the one-time output key P'_i to the per-output ML-DSA-87 public key that
   // will authorise its (transparent) spend: bind_tag = Keccak("HRG_PQ_BIND_v1" || P'_i
   // || dsa_pk_i). Stored at output CREATION, looked up by the validator at SPEND time
   // (see blockchain.cpp check_tx_inputs, check c). Variable-length leading varint, so it

@@ -2,12 +2,12 @@
 // side of a transparent BQ input (txin_to_key_pq), mirroring what construct_tx produces and what
 // the consensus validator (blockchain.cpp check_tx_inputs, checks c/d/e) verifies:
 //
-//   * fix H-5: a transaction may carry several ML-KEM-768 ciphertexts (one per BQ output). The
+//   * fix H-5: a transaction may carry several ML-KEM-1024 ciphertexts (one per BQ output). The
 //     spender must recover the shared secret of the OUTPUT IT OWNS, not blindly ct[0]. We model
 //     two BQ outputs encapsulated to two different recipients and show recipient #1 only
-//     reproduces the per-output ML-DSA-65 key (and thus the on-chain binding tag) from ITS OWN
+//     reproduces the per-output ML-DSA-87 key (and thus the on-chain binding tag) from ITS OWN
 //     ciphertext's secret — the other ciphertext's (implicit-rejection) secret does not.
-//   * the per-output ML-DSA-65 key recovered at spend time signs the prefix hash and verifies
+//   * the per-output ML-DSA-87 key recovered at spend time signs the prefix hash and verifies
 //     (validator check d), and the recomputed binding tag matches the one published at output
 //     creation (validator check c).
 //   * tamper paths: an attacker substituting their own ML-DSA key changes the binding tag
@@ -34,9 +34,9 @@ static void bind_tag_of(const crypto::public_key& out_key, const pq_public_key& 
                         const kyber_shared_secret& ss, uint64_t out_index, uint8_t tag[32])
 {
   uint8_t commit[32], blind[32];
-  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA65, auth.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, commit);
+  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA87, auth.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit);
   pqc_compute_auth_blind(ss, out_index, blind);
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA65, (const uint8_t*)&out_key, sizeof(out_key), commit, blind, tag);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t*)&out_key, sizeof(out_key), commit, blind, tag);
 }
 
 // fix H-5: with two BQ outputs in one tx, each to a different recipient, the spender of output #1
@@ -44,27 +44,27 @@ static void bind_tag_of(const crypto::public_key& out_key, const pq_public_key& 
 // reproduces the per-output ML-DSA key bound on chain for its output index.
 static bool test_h5_per_output_secret()
 {
-  // two recipients, each with a real ML-KEM-768 keypair
+  // two recipients, each with a real ML-KEM-1024 keypair
   pq_stealth_keys r1, r2;
   {
     pq_public_key pk1, pk2; pq_secret_key sk1, sk2;
     if (!pqc_keygen(pk1, sk1) || !pqc_keygen(pk2, sk2)) { printf("FAIL: recipient keygen\n"); return false; }
-    memcpy(r1.kyber_pk, pk1.kyber768_pk, ML_KEM_768_PUBLIC_KEY_BYTES);
-    memcpy(r1.kyber_sk, sk1.kyber768_sk, ML_KEM_768_SECRET_KEY_BYTES);
-    memcpy(r2.kyber_pk, pk2.kyber768_pk, ML_KEM_768_PUBLIC_KEY_BYTES);
-    memcpy(r2.kyber_sk, sk2.kyber768_sk, ML_KEM_768_SECRET_KEY_BYTES);
+    memcpy(r1.kyber_pk, pk1.kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES);
+    memcpy(r1.kyber_sk, sk1.kyber_sk, ML_KEM_1024_SECRET_KEY_BYTES);
+    memcpy(r2.kyber_pk, pk2.kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES);
+    memcpy(r2.kyber_sk, sk2.kyber_sk, ML_KEM_1024_SECRET_KEY_BYTES);
   }
 
   // SENDER builds two BQ outputs: output #1 (index 0) to r1, output #2 (index 1) to r2.
   kyber_ciphertext ct1, ct2; kyber_shared_secret ss1_s, ss2_s;
-  if (!pqc_stealth_encaps(r1.kyber_pk, ML_KEM_768_PUBLIC_KEY_BYTES, ct1, ss1_s)) { printf("FAIL: encaps r1\n"); return false; }
-  if (!pqc_stealth_encaps(r2.kyber_pk, ML_KEM_768_PUBLIC_KEY_BYTES, ct2, ss2_s)) { printf("FAIL: encaps r2\n"); return false; }
+  if (!pqc_stealth_encaps(r1.kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES, ct1, ss1_s)) { printf("FAIL: encaps r1\n"); return false; }
+  if (!pqc_stealth_encaps(r2.kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES, ct2, ss2_s)) { printf("FAIL: encaps r2\n"); return false; }
 
   // one-time output keys (P' on chain); their exact value is opaque to this PQ test
   crypto::public_key P1, P2;
   { crypto::secret_key s; crypto::generate_keys(P1, s); crypto::generate_keys(P2, s); }
 
-  // Spec 2e: each recipient has an ML-DSA-65 IDENTITY key, whose commitment lives in its
+  // Spec 2e: each recipient has an ML-DSA-87 IDENTITY key, whose commitment lives in its
   // address. The sender reads that commitment and binds it to the output under a per-output
   // blind derived from ITS OWN encapsulated secret.
   pq_public_key id1, id2; pq_secret_key id1sk, id2sk;
@@ -119,14 +119,14 @@ static bool test_spend_authorises_and_validates()
 {
   pq_stealth_keys r;
   { pq_public_key pk; pq_secret_key sk; if (!pqc_keygen(pk, sk)) { printf("FAIL: keygen\n"); return false; }
-    memcpy(r.kyber_pk, pk.kyber768_pk, ML_KEM_768_PUBLIC_KEY_BYTES);
-    memcpy(r.kyber_sk, sk.kyber768_sk, ML_KEM_768_SECRET_KEY_BYTES); }
+    memcpy(r.kyber_pk, pk.kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES);
+    memcpy(r.kyber_sk, sk.kyber_sk, ML_KEM_1024_SECRET_KEY_BYTES); }
 
   const uint64_t out_index = 5;
   kyber_ciphertext ct; kyber_shared_secret ss_s;
-  if (!pqc_stealth_encaps(r.kyber_pk, ML_KEM_768_PUBLIC_KEY_BYTES, ct, ss_s)) { printf("FAIL: encaps\n"); return false; }
+  if (!pqc_stealth_encaps(r.kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES, ct, ss_s)) { printf("FAIL: encaps\n"); return false; }
   crypto::public_key Pp; { crypto::secret_key s; crypto::generate_keys(Pp, s); }
-  // Spec 2e: the recipient's ML-DSA-65 IDENTITY key; the sender only ever sees its commitment.
+  // Spec 2e: the recipient's ML-DSA-87 IDENTITY key; the sender only ever sees its commitment.
   pq_public_key idpk; pq_secret_key idsk;
   if (!pqc_keygen(idpk, idsk)) { printf("FAIL: identity keygen\n"); return false; }
   uint8_t stored_bind[32]; bind_tag_of(Pp, idpk, ss_s, out_index, stored_bind); // published at creation
@@ -136,17 +136,17 @@ static bool test_spend_authorises_and_validates()
   if (!pqc_stealth_decaps(r, ct, ss_r)) { printf("FAIL: decaps\n"); return false; }
 
   pq_tx_sig auth;                                  // == txin_to_key_pq.auth
-  memcpy(auth.pk, idpk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES);
-  memset(auth.sig, 0, ML_DSA_65_SIGNATURE_BYTES);  // zeroed while hashing (as construct_tx/validator do)
+  memcpy(auth.pk, idpk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES);
+  memset(auth.sig, 0, ML_DSA_87_SIGNATURE_BYTES);  // zeroed while hashing (as construct_tx/validator do)
 
   crypto::hash prefix_hash;                          // stand-in for get_transaction_prefix_hash(tx)
   for (size_t i = 0; i < sizeof(prefix_hash); ++i) ((uint8_t*)&prefix_hash)[i] = (uint8_t)(0x10 + i);
-  if (!pqc_tx_sign((const uint8_t*)&prefix_hash, sizeof(prefix_hash), idsk.dilithium3_sk, ML_DSA_65_SECRET_KEY_BYTES,
-                   auth.pk, ML_DSA_65_PUBLIC_KEY_BYTES, auth)) { printf("FAIL: sign input\n"); return false; }
+  if (!pqc_tx_sign((const uint8_t*)&prefix_hash, sizeof(prefix_hash), idsk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
+                   auth.pk, ML_DSA_87_PUBLIC_KEY_BYTES, auth)) { printf("FAIL: sign input\n"); return false; }
 
   // validator check (c): recompute auth_commit from the REVEALED auth.pk, then the binding tag
   // from (auth_type, P', auth_commit, auth_blind) — exactly as blockchain.cpp does.
-  pq_public_key auth_pk_view; memcpy(auth_pk_view.dilithium3_pk, auth.pk, ML_DSA_65_PUBLIC_KEY_BYTES);
+  pq_public_key auth_pk_view; memcpy(auth_pk_view.dilithium_pk, auth.pk, ML_DSA_87_PUBLIC_KEY_BYTES);
   uint8_t check_bind[32]; bind_tag_of(Pp, auth_pk_view, ss_r, out_index, check_bind);
   if (memcmp(check_bind, stored_bind, 32) != 0) { printf("FAIL: check (c) binding tag mismatch on honest spend\n"); return false; }
 

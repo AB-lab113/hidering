@@ -86,18 +86,21 @@ DISABLE_VS_WARNINGS(4244 4345)
   //-----------------------------------------------------------------
   void account_keys::xor_with_key_stream(const crypto::chacha_key &key)
   {
-    // HIDERING Phase 5 (HFv16): when a ML-KEM-768 BQ keypair is present, its secret key
-    // (kyber_sk, ML_KEM_768_SECRET_KEY_BYTES = 2400 B) is encrypted alongside the Ed25519
+    // HIDERING Phase 5 (HFv16): when a ML-KEM-1024 BQ keypair is present, its secret key
+    // (kyber_sk, ML_KEM_1024_SECRET_KEY_BYTES = 3168 B) is encrypted alongside the Ed25519
     // secrets, appended after the multisig keys in the derived stream. The public half
     // (kyber_pk) is not secret and is left in the clear. Classic wallets have
     // pq_keys == boost::none, so the stream length and on-disk bytes are unchanged.
-    // audit C-1: the persistent ML-DSA-65 signing key (dilithium_sk) is encrypted
+    // audit C-1: the persistent ML-DSA-87 signing key (dilithium_sk) is encrypted
     // alongside kyber_sk and the Ed25519 secrets, appended after it in the derived stream.
     // audit CRIT-4 (decision R2a): the post-quantum root secret is appended LAST. The
     // stream is consumed positionally, so anything new has to go at the end or every
     // existing BQ .keys file would decrypt to garbage.
-    const size_t pq_sk_bytes = (pq_keys ? crypto::pqc::ML_KEM_768_SECRET_KEY_BYTES : 0)
-                             + (pq_dilithium ? crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES : 0)
+    // PQ-4: when an old level-3 .keys file is being read, its ML-KEM-768 / ML-DSA-65 blobs
+    // were dropped on load but still occupy their place in the stream; the m_legacy_* skips
+    // step over it so pq_root is decrypted from the right bytes (see account.h).
+    const size_t pq_sk_bytes = (pq_keys ? crypto::pqc::ML_KEM_1024_SECRET_KEY_BYTES : m_legacy_pq_kem_skip)
+                             + (pq_dilithium ? crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES : m_legacy_pq_dsa_skip)
                              + (pq_root ? sizeof(crypto::secret_key) : 0);
     // encrypt a large enough byte stream with chacha20
     epee::wipeable_string key_stream = get_key_stream(key, m_encryption_iv, sizeof(crypto::secret_key) * (2 + m_multisig_keys.size()) + pq_sk_bytes);
@@ -113,14 +116,18 @@ DISABLE_VS_WARNINGS(4244 4345)
     }
     if (pq_keys)
     {
-      for (size_t i = 0; i < crypto::pqc::ML_KEM_768_SECRET_KEY_BYTES; ++i)
+      for (size_t i = 0; i < crypto::pqc::ML_KEM_1024_SECRET_KEY_BYTES; ++i)
         pq_keys->kyber_sk[i] ^= *ptr++;
     }
+    else
+      ptr += m_legacy_pq_kem_skip;
     if (pq_dilithium)
     {
-      for (size_t i = 0; i < crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES; ++i)
+      for (size_t i = 0; i < crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES; ++i)
         pq_dilithium->dilithium_sk[i] ^= *ptr++;
     }
+    else
+      ptr += m_legacy_pq_dsa_skip;
     if (pq_root)
     {
       for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
@@ -302,7 +309,7 @@ DISABLE_VS_WARNINGS(4244 4345)
     return m_keys;
   }
   //-----------------------------------------------------------------
-  // HIDERING Phase 5 (HFv16): attach a ML-KEM-768 + ML-DSA-65 keypair to `keys`, turning
+  // HIDERING Phase 5 (HFv16): attach a ML-KEM-1024 + ML-DSA-87 keypair to `keys`, turning
   // its account_public_address into a BQ... (post-quantum) address. Additive and opt-in.
   //
   // audit M-4: the PQ keypair is derived DETERMINISTICALLY from a root secret, so a restore
@@ -333,38 +340,42 @@ DISABLE_VS_WARNINGS(4244 4345)
             reinterpret_cast<const uint8_t*>(&pq_root),
             sizeof(crypto::secret_key), pq_pk, pq_sk))
     {
-      MERROR("generate_pq_keys: liboqs ML-KEM-768/ML-DSA-65 seed-derived keygen failed");
+      MERROR("generate_pq_keys: liboqs ML-KEM-1024/ML-DSA-87 seed-derived keygen failed");
       return false;
     }
 
     // audit CRIT-4: keep the root itself — every subaddress ML-KEM pair is redrived from
     // it on demand, and it is what the user's BQ mnemonic backs up.
     keys.pq_root = pq_root;
+    // PQ-4: the level-5 keys set below take the place the old level-3 blobs had in the key
+    // stream, so the skips used to read an old .keys file no longer apply.
+    keys.m_legacy_pq_kem_skip = 0;
+    keys.m_legacy_pq_dsa_skip = 0;
 
-    // Stealth (KEM) keypair: the ML-KEM-768 half drives BQ... address derivation.
+    // Stealth (KEM) keypair: the ML-KEM-1024 half drives BQ... address derivation.
     crypto::pqc::pq_stealth_keys sk{};
-    memcpy(sk.kyber_pk, pq_pk.kyber768_pk, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
-    memcpy(sk.kyber_sk, pq_sk.kyber768_sk, crypto::pqc::ML_KEM_768_SECRET_KEY_BYTES);
+    memcpy(sk.kyber_pk, pq_pk.kyber_pk, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
+    memcpy(sk.kyber_sk, pq_sk.kyber_sk, crypto::pqc::ML_KEM_1024_SECRET_KEY_BYTES);
     keys.pq_keys = sk;
 
-    // audit C-1: keep the ML-DSA-65 half too, as the account's PERSISTENT signing key
+    // audit C-1: keep the ML-DSA-87 half too, as the account's PERSISTENT signing key
     // (used by construct_tx instead of a per-tx throwaway). Persisted encrypted, exactly
     // like kyber_sk (see account.h / xor_with_key_stream).
     crypto::pqc::pq_dilithium_keys dk{};
-    memcpy(dk.dilithium_pk, pq_pk.dilithium3_pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES);
-    memcpy(dk.dilithium_sk, pq_sk.dilithium3_sk, crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES);
+    memcpy(dk.dilithium_pk, pq_pk.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES);
+    memcpy(dk.dilithium_sk, pq_sk.dilithium_sk, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES);
     keys.pq_dilithium = dk;
 
-    // Publish the ML-KEM-768 public key on the address so is_pq() == true.
-    std::array<uint8_t, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES> kpk{};
-    memcpy(kpk.data(), pq_pk.kyber768_pk, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+    // Publish the ML-KEM-1024 public key on the address so is_pq() == true.
+    std::array<uint8_t, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES> kpk{};
+    memcpy(kpk.data(), pq_pk.kyber_pk, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
     keys.m_account_address.pq_kyber_pk = kpk;
 
-    // Spec 2e: publish the commitment to the account's ML-DSA-65 identity key. The address is
+    // Spec 2e: publish the commitment to the account's ML-DSA-87 identity key. The address is
     // the ONLY place it appears; the chain never sees it until a spend reveals the key itself.
     std::array<uint8_t, 32> commit{};
     crypto::pqc::pqc_compute_auth_commit(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER,
-                                         pq_pk.dilithium3_pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES,
+                                         pq_pk.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES,
                                          commit.data());
     keys.m_account_address.pq_auth_commit = commit;
     keys.m_account_address.pq_auth_ver = ::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER;
@@ -382,7 +393,7 @@ DISABLE_VS_WARNINGS(4244 4345)
   {
     if (!keys.m_account_address.is_pq())
     {
-      MWARNING("get_pq_address_str: account has no ML-KEM-768 key (not a BQ... address)");
+      MWARNING("get_pq_address_str: account has no ML-KEM-1024 key (not a BQ... address)");
       return std::string();
     }
     return get_account_address_as_str_pq(nettype, keys.m_account_address);
@@ -437,7 +448,7 @@ DISABLE_VS_WARNINGS(4244 4345)
     if (!generate_pq_identity_keys(keys, index, id))
       return false;
     crypto::pqc::pqc_compute_auth_commit(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER,
-                                         id.dilithium_pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES,
+                                         id.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES,
                                          out.data());
     memwipe(&id, sizeof(id));
     return true;
@@ -463,8 +474,8 @@ DISABLE_VS_WARNINGS(4244 4345)
       return false;
     }
     out = keys.get_device().get_subaddress(keys, index);
-    std::array<uint8_t, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES> kpk{};
-    memcpy(kpk.data(), sk.kyber_pk, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+    std::array<uint8_t, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES> kpk{};
+    memcpy(kpk.data(), sk.kyber_pk, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
     out.pq_kyber_pk = kpk;
     out.pq_auth_commit = commit;
     out.pq_auth_ver = ::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER;

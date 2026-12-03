@@ -49,7 +49,7 @@
 #include "cryptonote_config.h"
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
-#include "crypto/pqc.h" // HIDERING Phase 5 (HFv16): txin_to_key_pq carries an ML-DSA-65 pk+sig
+#include "crypto/pqc.h" // HIDERING Phase 5 (HFv16): txin_to_key_pq carries an ML-DSA-87 pk+sig
 #include "misc_language.h"
 #include "ringct/rctTypes.h"
 #include "device/device.hpp"
@@ -156,8 +156,8 @@ namespace cryptonote
   // HIDERING Phase 5 (HFv16, Option-2-transparent / A1) — post-quantum TRANSPARENT input.
   //
   // A BQ... output is spent WITHOUT a ring: the input directly references the spent output
-  // (revealing it, hence "transparent" — the opt-in trade-off for real ML-DSA-65 quantum
-  // resistance) and carries a per-output ML-DSA-65 verification key + signature over the tx
+  // (revealing it, hence "transparent" — the opt-in trade-off for real ML-DSA-87 quantum
+  // resistance) and carries a per-output ML-DSA-87 verification key + signature over the tx
   // prefix hash. The validator (blockchain.cpp check_tx_inputs) checks the referenced output
   // exists/unspent, the revealed key matches the chain, the on-chain binding tag commits this
   // dsa_pk to that key, the signature verifies, and (CRIT-3) the output's one-time key signs
@@ -194,20 +194,20 @@ namespace cryptonote
     crypto::signature owner_sig;
 
     // Spec 2e — the TYPED post-quantum authorisation. It replaces the former per-output
-    // ML-DSA-65 key (derived from the KEM shared secret, hence known to the sender: CRIT-3)
+    // ML-DSA-87 key (derived from the KEM shared secret, hence known to the sender: CRIT-3)
     // by the identity key of the (sub)address the output was paid to, which only the
     // recipient can derive. The type selects a body of FIXED size; an unknown type is
     // rejected at parse, never skipped — a skippable field would be a malleable field.
     //
-    //   auth_type = PQ_AUTH_TYPE_MLDSA65 (0x01):
-    //     auth_blind(32) || auth.pk(1952) || auth.sig(3309)
+    //   auth_type = PQ_AUTH_TYPE_MLDSA87 (0x02; 0x01 was the retired ML-DSA-65 type):
+    //     auth_blind(32) || auth.pk(2592) || auth.sig(4627)
     //
     // auth_blind is the one-way blinding factor of the binding tag (pqc_compute_auth_blind).
     // Without it, revealing auth.pk once would let anyone recompute the address commitment and
     // sweep the chain for every output ever sent to that subaddress — see spec 2e §2.4.
-    uint8_t auth_type = crypto::pqc::PQ_AUTH_TYPE_MLDSA65;
+    uint8_t auth_type = crypto::pqc::PQ_AUTH_TYPE_MLDSA87;
     crypto::hash auth_blind;
-    crypto::pqc::pq_tx_sig auth;        // ML-DSA-65 pk(1952) || sig(3309), per (sub)address
+    crypto::pqc::pq_tx_sig auth;        // ML-DSA-87 pk(2592) || sig(4627), per (sub)address
 
     BEGIN_SERIALIZE_OBJECT()
       VARINT_FIELD(amount)
@@ -218,9 +218,9 @@ namespace cryptonote
       VARINT_FIELD(auth_type)
       // Spec 2e §2.2: the body size is a pure function of the type. Refuse anything else here,
       // at the parse boundary, so no later code can be handed a half-understood field.
-      if (auth_type != crypto::pqc::PQ_AUTH_TYPE_MLDSA65) return false;
+      if (auth_type != crypto::pqc::PQ_AUTH_TYPE_MLDSA87) return false;
       FIELD(auth_blind)
-      // auth is a fixed-size (5261-byte) trivially-copyable POD; serialise as a raw blob
+      // auth is a fixed-size (7219-byte) trivially-copyable POD; serialise as a raw blob
       // (no BLOB_SERIALIZER registration needed in this TU — that lives in tx_extra.h).
       // The tag() is REQUIRED even for a blob: without it the JSON archive emits the blob
       // as a bare value with no key and no separator, producing invalid JSON
@@ -573,7 +573,7 @@ namespace cryptonote
       size_t operator()(const txin_to_script& txin) const{return 0;}
       size_t operator()(const txin_to_scripthash& txin) const{return 0;}
       size_t operator()(const txin_to_key& txin) const {return txin.key_offsets.size();}
-      // HIDERING Phase 5: a PQ transparent input carries its ML-DSA-65 signature inside the
+      // HIDERING Phase 5: a PQ transparent input carries its ML-DSA-87 signature inside the
       // input struct itself, not in the v1 ring-signature vector → zero v1 signatures.
       size_t operator()(const txin_to_key_pq& txin) const {return 0;}
     };
@@ -688,13 +688,13 @@ namespace cryptonote
     crypto::public_key m_view_public_key;
 
     // HIDERING Phase 5 (HFv16): post-quantum BQ... addresses additionally carry a
-    // ML-KEM-768 encapsulation key (1184 bytes = crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES).
+    // ML-KEM-1024 encapsulation key (1568 bytes = crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES).
     // It is present ONLY for BQ... addresses (is_pq() == true). Classic B... addresses
     // leave it boost::none. The field is intentionally absent from BOTH serialization
     // maps below (and from account_boost_serialization.h), so the on-wire / base58 /
     // wallet-file encoding of classic B... addresses is byte-for-byte unchanged; the
     // BQ... key is (de)serialized out-of-band by get_account_address_{as,from}_str_pq().
-    boost::optional<std::array<uint8_t, 1184>> pq_kyber_pk;
+    boost::optional<std::array<uint8_t, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES>> pq_kyber_pk;
 
     // Spec 2e — the recipient-held authorisation factor of a BQ... address, carried the same
     // out-of-band way as pq_kyber_pk (absent from BOTH serialization maps below, so classic
@@ -708,7 +708,7 @@ namespace cryptonote
     boost::optional<std::array<uint8_t, 32>> pq_auth_commit;
     uint8_t pq_auth_ver = 0;
 
-    // True iff this is a post-quantum BQ... address (carries a ML-KEM-768 key).
+    // True iff this is a post-quantum BQ... address (carries a ML-KEM-1024 key).
     bool is_pq() const { return pq_kyber_pk.is_initialized(); }
 
     BEGIN_SERIALIZE_OBJECT()

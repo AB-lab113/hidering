@@ -2,10 +2,10 @@
 // the mnemonic "BQ" address prefix, and the encode/parse round-trip.
 //
 // Standalone (built like pqc_test.cpp / pq_address_test.cpp). It exercises:
-//   * generate_pq_keys() attaches a ML-KEM-768 keypair → account_address.is_pq() == true,
+//   * generate_pq_keys() attaches a ML-KEM-1024 keypair → account_address.is_pq() == true,
 //   * a classic account stays is_pq() == false (generate_pq_keys is purely opt-in),
 //   * the rendered BQ... address actually begins with "BQ" (tag 62 + marker 0x33),
-//   * encode → parse round-trips the spend/view Ed25519 keys and the 1184-byte ML-KEM key.
+//   * encode → parse round-trips the spend/view Ed25519 keys and the 1568-byte ML-KEM key.
 #include <cstdio>
 #include <cstring>
 #include "crypto/crypto.h"
@@ -40,7 +40,7 @@ static bool test_bq_keygen_and_address()
   // The published ML-KEM key on the address must match the keypair's public half.
   if (memcmp(acc.get_keys().m_account_address.pq_kyber_pk->data(),
              acc.get_keys().pq_keys->kyber_pk,
-             crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES) != 0)
+             crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES) != 0)
   { printf("FAIL: address ML-KEM pk != keypair ML-KEM pk\n"); return false; }
 
   // Render the BQ... address and check the mnemonic prefix.
@@ -56,12 +56,12 @@ static bool test_bq_keygen_and_address()
       parsed.m_view_public_key  != acc.get_keys().m_account_address.m_view_public_key)
   { printf("FAIL: Ed25519 keys mismatch after round-trip\n"); return false; }
   if (memcmp(parsed.pq_kyber_pk->data(), acc.get_keys().m_account_address.pq_kyber_pk->data(),
-             crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES) != 0)
-  { printf("FAIL: ML-KEM-768 key mismatch after round-trip\n"); return false; }
+             crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES) != 0)
+  { printf("FAIL: ML-KEM-1024 key mismatch after round-trip\n"); return false; }
 
   // The generic entry point must ROUTE a BQ... address to the BQ parser rather than
   // mistake it for a subaddress: prefix 62 is shared with subaddresses and is
-  // disambiguated by payload size (64 vs 1249) plus the marker byte. This is what
+  // disambiguated by payload size (64 vs 1666) plus the marker byte. This is what
   // makes `transfer BQ...` work (Phase 5 A4); before A4 the generic path rejected
   // BQ outright, and this test asserted that older contract.
   address_parse_info info{};
@@ -73,8 +73,8 @@ static bool test_bq_keygen_and_address()
       info.address.m_view_public_key  != acc.get_keys().m_account_address.m_view_public_key)
   { printf("FAIL: generic parser lost the Ed25519 keys of the BQ address\n"); return false; }
   if (memcmp(info.address.pq_kyber_pk->data(), acc.get_keys().m_account_address.pq_kyber_pk->data(),
-             crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES) != 0)
-  { printf("FAIL: generic parser lost the ML-KEM-768 key of the BQ address\n"); return false; }
+             crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES) != 0)
+  { printf("FAIL: generic parser lost the ML-KEM-1024 key of the BQ address\n"); return false; }
 
   // A classic B... address must still come back non-PQ through the same entry point.
   account_base classic;
@@ -84,7 +84,7 @@ static bool test_bq_keygen_and_address()
   { printf("FAIL: classic B... address no longer parses\n"); return false; }
   if (cinfo.address.is_pq()) { printf("FAIL: classic B... address came back is_pq()=true\n"); return false; }
 
-  printf("PASS: BQ keygen + \"BQ\" prefix + encode/parse round-trip (spend/view + ML-KEM-768 1184B)\n");
+  printf("PASS: BQ keygen + \"BQ\" prefix + encode/parse round-trip (spend/view + ML-KEM-1024 1568B)\n");
   return true;
 }
 
@@ -123,11 +123,11 @@ static bool test_bq_keygen_is_deterministic()
   if (addr_a.empty() || addr_a != addr_b)
   { printf("FAIL: restore produced a different BQ address (M-4 not fixed)\n"); return false; }
   if (memcmp(a.get_keys().pq_keys->kyber_sk, b.get_keys().pq_keys->kyber_sk,
-             crypto::pqc::ML_KEM_768_SECRET_KEY_BYTES) != 0)
-  { printf("FAIL: restore produced a different ML-KEM-768 secret key\n"); return false; }
+             crypto::pqc::ML_KEM_1024_SECRET_KEY_BYTES) != 0)
+  { printf("FAIL: restore produced a different ML-KEM-1024 secret key\n"); return false; }
   if (memcmp(a.get_keys().pq_dilithium->dilithium_sk, b.get_keys().pq_dilithium->dilithium_sk,
-             crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES) != 0)
-  { printf("FAIL: restore produced a different ML-DSA-65 secret key\n"); return false; }
+             crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES) != 0)
+  { printf("FAIL: restore produced a different ML-DSA-87 secret key\n"); return false; }
 
   // (2) audit CRIT-4: the SAME spend key with a DIFFERENT root must give different BQ keys.
   // Before the fix this was impossible to even express — the root WAS the spend key, so
@@ -143,7 +143,7 @@ static bool test_bq_keygen_is_deterministic()
   if (get_pq_address_str(c.get_keys(), MAINNET) == addr_a)
   { printf("FAIL: BQ address unchanged by a different root — still derived from the spend key (CRIT-4)\n"); return false; }
   if (memcmp(a.get_keys().pq_keys->kyber_sk, c.get_keys().pq_keys->kyber_sk,
-             crypto::pqc::ML_KEM_768_SECRET_KEY_BYTES) == 0)
+             crypto::pqc::ML_KEM_1024_SECRET_KEY_BYTES) == 0)
   { printf("FAIL: ML-KEM secret key unchanged by a different root (CRIT-4)\n"); return false; }
 
   // (3) A different spend key with the SAME root still changes the BQ address: the address
@@ -154,7 +154,7 @@ static bool test_bq_keygen_is_deterministic()
   if (get_pq_address_str(d.get_keys(), MAINNET) == addr_a)
   { printf("FAIL: a different spend key collided to the same BQ address\n"); return false; }
   if (memcmp(d.get_keys().pq_keys->kyber_sk, a.get_keys().pq_keys->kyber_sk,
-             crypto::pqc::ML_KEM_768_SECRET_KEY_BYTES) != 0)
+             crypto::pqc::ML_KEM_1024_SECRET_KEY_BYTES) != 0)
   { printf("FAIL: same root gave a different ML-KEM key across accounts\n"); return false; }
 
   // (4) An account with no root must refuse to derive: never fall back to the spend key.

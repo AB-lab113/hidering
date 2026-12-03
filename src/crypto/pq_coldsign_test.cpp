@@ -71,17 +71,17 @@ static bool test_account_archive_round_trip()
       restored.m_view_secret_key != orig.m_view_secret_key)
   { printf("FAIL: Ed25519 secrets lost in the archive round-trip\n"); return false; }
 
-  if (!restored.pq_keys) { printf("FAIL: pq_keys (ML-KEM-768 decapsulation key) dropped by the archive\n"); return false; }
-  if (memcmp(restored.pq_keys->kyber_sk, orig.pq_keys->kyber_sk, crypto::pqc::ML_KEM_768_SECRET_KEY_BYTES) != 0 ||
-      memcmp(restored.pq_keys->kyber_pk, orig.pq_keys->kyber_pk, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES) != 0)
-  { printf("FAIL: ML-KEM-768 keypair corrupted by the archive round-trip\n"); return false; }
+  if (!restored.pq_keys) { printf("FAIL: pq_keys (ML-KEM-1024 decapsulation key) dropped by the archive\n"); return false; }
+  if (memcmp(restored.pq_keys->kyber_sk, orig.pq_keys->kyber_sk, crypto::pqc::ML_KEM_1024_SECRET_KEY_BYTES) != 0 ||
+      memcmp(restored.pq_keys->kyber_pk, orig.pq_keys->kyber_pk, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES) != 0)
+  { printf("FAIL: ML-KEM-1024 keypair corrupted by the archive round-trip\n"); return false; }
 
-  if (!restored.pq_dilithium) { printf("FAIL: pq_dilithium (ML-DSA-65 signing key) dropped by the archive\n"); return false; }
-  if (memcmp(restored.pq_dilithium->dilithium_sk, orig.pq_dilithium->dilithium_sk, crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES) != 0 ||
-      memcmp(restored.pq_dilithium->dilithium_pk, orig.pq_dilithium->dilithium_pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES) != 0)
-  { printf("FAIL: ML-DSA-65 keypair corrupted by the archive round-trip\n"); return false; }
+  if (!restored.pq_dilithium) { printf("FAIL: pq_dilithium (ML-DSA-87 signing key) dropped by the archive\n"); return false; }
+  if (memcmp(restored.pq_dilithium->dilithium_sk, orig.pq_dilithium->dilithium_sk, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES) != 0 ||
+      memcmp(restored.pq_dilithium->dilithium_pk, orig.pq_dilithium->dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES) != 0)
+  { printf("FAIL: ML-DSA-87 keypair corrupted by the archive round-trip\n"); return false; }
 
-  printf("PASS: account archive round-trips the BQ material (ML-KEM-768 + ML-DSA-65)\n");
+  printf("PASS: account archive round-trips the BQ material (ML-KEM-1024 + ML-DSA-87)\n");
   return true;
 }
 
@@ -106,11 +106,11 @@ static bool test_restored_account_can_sign_a_bq_spend()
     ar >> cold;
   }
 
-  // A sender encapsulates to the account's published ML-KEM-768 address key...
+  // A sender encapsulates to the account's published ML-KEM-1024 address key...
   crypto::pqc::kyber_ciphertext ct{};
   crypto::pqc::kyber_shared_secret ss_sender{};
   if (!crypto::pqc::pqc_stealth_encaps(acc.get_keys().pq_keys->kyber_pk,
-                                       crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES, ct, ss_sender))
+                                       crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES, ct, ss_sender))
   { printf("FAIL: pqc_stealth_encaps\n"); return false; }
 
   // ...and the RESTORED (cold) account must decapsulate it with the key it got
@@ -120,23 +120,23 @@ static bool test_restored_account_can_sign_a_bq_spend()
   if (!cold.pq_keys) { printf("FAIL: restored account has no decapsulation key\n"); return false; }
   if (!crypto::pqc::pqc_stealth_decaps(*cold.pq_keys, ct, ss_cold))
   { printf("FAIL: restored account failed to decapsulate\n"); return false; }
-  if (memcmp(ss_cold.ss, ss_sender.ss, crypto::pqc::ML_KEM_768_SHARED_SECRET_BYTES) != 0)
+  if (memcmp(ss_cold.ss, ss_sender.ss, crypto::pqc::ML_KEM_1024_SHARED_SECRET_BYTES) != 0)
   { printf("FAIL: restored account decapsulated the WRONG shared secret\n"); return false; }
 
-  // And the account's persistent ML-DSA-65 key (audit C-1) must still sign, and
+  // And the account's persistent ML-DSA-87 key (audit C-1) must still sign, and
   // verify against the public half the archive carried.
   uint8_t msg[32];
   memset(msg, 0x5C, sizeof(msg));
   crypto::pqc::pq_tx_sig sig{};
   if (!crypto::pqc::pqc_tx_sign(msg, sizeof(msg),
-                                cold.pq_dilithium->dilithium_sk, crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES,
-                                cold.pq_dilithium->dilithium_pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES,
+                                cold.pq_dilithium->dilithium_sk, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES,
+                                cold.pq_dilithium->dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES,
                                 sig))
-  { printf("FAIL: restored account could not sign with its ML-DSA-65 key\n"); return false; }
+  { printf("FAIL: restored account could not sign with its ML-DSA-87 key\n"); return false; }
   if (!crypto::pqc::pqc_tx_verify(msg, sizeof(msg), sig))
   { printf("FAIL: signature from the restored account does not verify\n"); return false; }
 
-  printf("PASS: restored account decapsulates its own BQ output and signs with its ML-DSA-65 key\n");
+  printf("PASS: restored account decapsulates its own BQ output and signs with its ML-DSA-87 key\n");
   return true;
 }
 

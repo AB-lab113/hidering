@@ -36,11 +36,11 @@ static bool test_output_dsa_deterministic()
   pq_public_key pk1, pk2, pk_other; pq_secret_key sk1, sk2, sk_other;
   if (!pqc_keygen_output_dsa(ss, 3, pk1, sk1)) { printf("FAIL: keygen_output_dsa #1\n"); return false; }
   if (!pqc_keygen_output_dsa(ss, 3, pk2, sk2)) { printf("FAIL: keygen_output_dsa #2\n"); return false; }
-  if (memcmp(pk1.dilithium3_pk, pk2.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES) != 0) { printf("FAIL: same (ss,idx) gave different pk\n"); return false; }
+  if (memcmp(pk1.dilithium_pk, pk2.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES) != 0) { printf("FAIL: same (ss,idx) gave different pk\n"); return false; }
   // a different output index must give a different key (per-output binding)
   if (!pqc_keygen_output_dsa(ss, 4, pk_other, sk_other)) { printf("FAIL: keygen_output_dsa #3\n"); return false; }
-  if (memcmp(pk1.dilithium3_pk, pk_other.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES) == 0) { printf("FAIL: distinct index gave identical pk\n"); return false; }
-  printf("PASS: per-output ML-DSA-65 key is deterministic in (ss,index) and index-separated\n");
+  if (memcmp(pk1.dilithium_pk, pk_other.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES) == 0) { printf("FAIL: distinct index gave identical pk\n"); return false; }
+  printf("PASS: per-output ML-DSA-87 key is deterministic in (ss,index) and index-separated\n");
   return true;
 }
 
@@ -55,13 +55,13 @@ static bool test_bind_tag_matches_and_detects_tamper()
 
   // Spec 2e: the creator commits to the address-level key, blinded per output.
   uint8_t commit[32], blind[32];
-  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA65, pk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, commit);
+  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA87, pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit);
   if (!pqc_compute_auth_blind(ss, 1, blind)) { printf("FAIL: auth blind\n"); return false; }
 
   // creator side (cryptonote_tx_utils.cpp) vs validator side (blockchain.cpp): same inputs → same tag
   uint8_t tag_creator[32], tag_validator[32];
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA65, (const uint8_t*)&out_key, sizeof(out_key), commit, blind, tag_creator);
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA65, (const uint8_t*)&out_key, sizeof(out_key), commit, blind, tag_validator);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t*)&out_key, sizeof(out_key), commit, blind, tag_creator);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t*)&out_key, sizeof(out_key), commit, blind, tag_validator);
   if (memcmp(tag_creator, tag_validator, 32) != 0) { printf("FAIL: bind tag not reproducible\n"); return false; }
 
   // The blind must actually bind: the same key and output key under another output index is a
@@ -69,12 +69,13 @@ static bool test_bind_tag_matches_and_detects_tamper()
   uint8_t blind_other[32], tag_other_idx[32];
   if (!pqc_compute_auth_blind(ss, 2, blind_other)) { printf("FAIL: auth blind #2\n"); return false; }
   if (memcmp(blind, blind_other, 32) == 0) { printf("FAIL: blind ignores the output index\n"); return false; }
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA65, (const uint8_t*)&out_key, sizeof(out_key), commit, blind_other, tag_other_idx);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t*)&out_key, sizeof(out_key), commit, blind_other, tag_other_idx);
   if (memcmp(tag_creator, tag_other_idx, 32) == 0) { printf("FAIL: bind tag ignores the blind\n"); return false; }
 
   // The type is inside the commitment preimage: a future type cannot reuse this commitment.
+  // (0x7E: an unallocated value. Before PQ-4 this used 0x02, which is now the live type.)
   uint8_t commit_type2[32];
-  pqc_compute_auth_commit(0x02, pk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, commit_type2);
+  pqc_compute_auth_commit(0x7E, pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit_type2);
   if (memcmp(commit, commit_type2, 32) == 0) { printf("FAIL: auth commit ignores the type\n"); return false; }
 
   // an attacker substituting their own ML-DSA key (to spend the transparent output) yields a
@@ -82,8 +83,8 @@ static bool test_bind_tag_matches_and_detects_tamper()
   pq_public_key pk_attacker; pq_secret_key sk_attacker;
   pqc_keygen(pk_attacker, sk_attacker);
   uint8_t commit_attacker[32], tag_attacker[32];
-  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA65, pk_attacker.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, commit_attacker);
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA65, (const uint8_t*)&out_key, sizeof(out_key), commit_attacker, blind, tag_attacker);
+  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA87, pk_attacker.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit_attacker);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t*)&out_key, sizeof(out_key), commit_attacker, blind, tag_attacker);
   if (memcmp(tag_creator, tag_attacker, 32) == 0) { printf("FAIL: attacker key produced same bind tag\n"); return false; }
   printf("PASS: bind tag reproducible by validator; substituted ML-DSA key changes the tag\n");
   return true;
@@ -96,13 +97,13 @@ static bool test_output_dsa_signs()
   if (!pqc_keygen_output_dsa(ss, 2, pk, sk)) { printf("FAIL: keygen\n"); return false; }
   crypto::hash msg; for (size_t i = 0; i < sizeof(msg); ++i) ((uint8_t*)&msg)[i] = (uint8_t)(i*7+1);
   pq_tx_sig s;
-  memcpy(s.pk, pk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES);
-  if (!pqc_tx_sign((const uint8_t*)&msg, sizeof(msg), sk.dilithium3_sk, ML_DSA_65_SECRET_KEY_BYTES, pk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, s))
+  memcpy(s.pk, pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES);
+  if (!pqc_tx_sign((const uint8_t*)&msg, sizeof(msg), sk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES, pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, s))
   { printf("FAIL: pqc_tx_sign\n"); return false; }
   if (!pqc_tx_verify((const uint8_t*)&msg, sizeof(msg), s)) { printf("FAIL: pqc_tx_verify (good sig)\n"); return false; }
   s.sig[0] ^= 0xFF;
   if (pqc_tx_verify((const uint8_t*)&msg, sizeof(msg), s)) { printf("FAIL: tampered sig verified\n"); return false; }
-  printf("PASS: per-output ML-DSA-65 key signs and verifies the prefix hash (check d)\n");
+  printf("PASS: per-output ML-DSA-87 key signs and verifies the prefix hash (check d)\n");
   return true;
 }
 

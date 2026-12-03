@@ -610,7 +610,7 @@ namespace cryptonote
   //   consumes zero bytes until EOF and REJECTS the whole buffer on the first non-zero
   //   byte. So a 0x00 padding field is only ever canonical as the TERMINAL field. (See unit
   //   test parse_tx_extra.handles_invalid_padding_only.)
-  // The ML-DSA-65 signature field (TX_EXTRA_TAG_PQ_SIG, 0x06) used to compete with the
+  // The ML-DSA signature field (TX_EXTRA_TAG_PQ_SIG, 0x06) used to compete with the
   // padding for that terminal position, which is why the padding was once omitted on the PQ
   // path (audit H2). The field was removed by spec 2e §2.1 and the validator rejects it
   // (blockchain.cpp), so nothing competes any more and construct_tx_with_tx_key pads at

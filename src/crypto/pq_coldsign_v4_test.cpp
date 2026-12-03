@@ -1,4 +1,4 @@
-// HIDERING Phase 5 (HFv16) — cold signing a BQ spend: unsigned_tx_set v4 side table.
+// HIDERING Phase 5 (HFv16) — cold signing a BQ spend: unsigned_tx_set v4 side table (v5 under file byte \007 since PQ-4, 3 Dec 2026).
 //
 // Standalone; links libwallet because it drives the REAL wallet2 code paths
 // (dump_tx_to_str / parse_unsigned_tx_from_str / restore_pq_construction_data) rather than
@@ -12,7 +12,7 @@
 //     addresses stay byte-identical on the wire — so before v4 a BQ spend arrived at the
 //     cold machine looking like a classic ring spend to a classic recipient.
 //
-//  2. THE FILE CARRIES NO SPEND AUTHORITY. What travels is the ML-KEM-768 CIPHERTEXT, never
+//  2. THE FILE CARRIES NO SPEND AUTHORITY. What travels is the ML-KEM-1024 CIPHERTEXT, never
 //     the shared secret it decapsulates to. The cold machine recomputes the secret with its
 //     own key. The test greps the serialised bytes for pq_ss and for the wallet's private
 //     keys and requires them absent — the property that makes offline signing worth doing.
@@ -111,7 +111,7 @@ static bool test_bq_roundtrip_and_no_secrets()
   const epee::wipeable_string pw("");
   tools::wallet_keys_unlocker cold_unlock(cold, &pw);
   const account_keys &ck = cold.get_account().get_keys();
-  if (!ck.pq_keys) { printf("FAIL: cold wallet has no ML-KEM-768 key (test setup)\n"); return false; }
+  if (!ck.pq_keys) { printf("FAIL: cold wallet has no ML-KEM-1024 key (test setup)\n"); return false; }
 
   // A separate BQ recipient we are paying.
   account_base recip; recip.generate();
@@ -120,7 +120,7 @@ static bool test_bq_roundtrip_and_no_secrets()
   // The hot wallet found a BQ output of ours: encapsulate to our own key to get the
   // (ciphertext, secret) pair the scanner would have recovered.
   kyber_ciphertext ct; kyber_shared_secret ss_hot;
-  if (!pqc_stealth_encaps(ck.pq_keys->kyber_pk, ML_KEM_768_PUBLIC_KEY_BYTES, ct, ss_hot))
+  if (!pqc_stealth_encaps(ck.pq_keys->kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES, ct, ss_hot))
   { printf("FAIL: encaps\n"); return false; }
 
   // Assemble the pending tx exactly as the spend path would.
@@ -166,19 +166,19 @@ static bool test_bq_roundtrip_and_no_secrets()
 
   bool ok = true;
   if (contains(plain, ss_hot.ss, sizeof(ss_hot.ss)))
-  { printf("FAIL: the ML-KEM-768 SHARED SECRET (pq_ss) is present in the unsigned tx set —\n"
+  { printf("FAIL: the ML-KEM-1024 SHARED SECRET (pq_ss) is present in the unsigned tx set —\n"
            "      the transfer file would carry spend authority for the BQ output\n"); ok = false; }
-  if (contains(plain, ck.pq_keys->kyber_sk, ML_KEM_768_SECRET_KEY_BYTES))
-  { printf("FAIL: the ML-KEM-768 SECRET KEY is present in the unsigned tx set\n"); ok = false; }
-  if (ck.pq_dilithium && contains(plain, ck.pq_dilithium->dilithium_sk, ML_DSA_65_SECRET_KEY_BYTES))
-  { printf("FAIL: the ML-DSA-65 SECRET KEY is present in the unsigned tx set\n"); ok = false; }
+  if (contains(plain, ck.pq_keys->kyber_sk, ML_KEM_1024_SECRET_KEY_BYTES))
+  { printf("FAIL: the ML-KEM-1024 SECRET KEY is present in the unsigned tx set\n"); ok = false; }
+  if (ck.pq_dilithium && contains(plain, ck.pq_dilithium->dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES))
+  { printf("FAIL: the ML-DSA-87 SECRET KEY is present in the unsigned tx set\n"); ok = false; }
   if (contains(plain, ck.m_spend_secret_key.data, sizeof(ck.m_spend_secret_key)))
   { printf("FAIL: the Ed25519 SPEND SECRET KEY is present in the unsigned tx set\n"); ok = false; }
   if (contains(plain, ck.m_view_secret_key.data, sizeof(ck.m_view_secret_key)))
   { printf("FAIL: the Ed25519 VIEW SECRET KEY is present in the unsigned tx set\n"); ok = false; }
   // ...and the ciphertext, which IS meant to travel, must actually be there.
-  if (!contains(plain, ct.ct, ML_KEM_768_CIPHERTEXT_BYTES))
-  { printf("FAIL: the ML-KEM-768 ciphertext did not make it into the unsigned tx set\n"); ok = false; }
+  if (!contains(plain, ct.ct, ML_KEM_1024_CIPHERTEXT_BYTES))
+  { printf("FAIL: the ML-KEM-1024 ciphertext did not make it into the unsigned tx set\n"); ok = false; }
   if (!ok) return false;
 
   // POSITIVE CONTROL for the check above. "Absent" is only meaningful if the search would
@@ -195,7 +195,7 @@ static bool test_bq_roundtrip_and_no_secrets()
              "      \"no secrets\" result above proves nothing\n"); return false; }
   }
 
-  printf("PASS: the unsigned tx set carries the ML-KEM-768 ciphertext and NO secret\n"
+  printf("PASS: the unsigned tx set carries the ML-KEM-1024 ciphertext and NO secret\n"
          "      (checked: pq_ss, ML-KEM sk, ML-DSA sk, spend sk, view sk; a deliberately\n"
          "      leaked pq_ss IS caught by the same search, so the absence is meaningful)\n");
 
@@ -214,13 +214,13 @@ static bool test_bq_roundtrip_and_no_secrets()
   const auto &rsrc = parsed.txes[0].sources[0];
   if (!rsrc.is_pq) { printf("FAIL: the restored source is not flagged is_pq\n"); return false; }
   if (!rsrc.pq_ss) { printf("FAIL: the cold machine did not recompute the shared secret\n"); return false; }
-  if (memcmp(rsrc.pq_ss->ss, ss_hot.ss, ML_KEM_768_SHARED_SECRET_BYTES) != 0)
+  if (memcmp(rsrc.pq_ss->ss, ss_hot.ss, ML_KEM_1024_SHARED_SECRET_BYTES) != 0)
   { printf("FAIL: the cold machine derived a DIFFERENT shared secret — the spend would be invalid\n"); return false; }
 
   if (!parsed.txes[0].splitted_dsts[0].addr.is_pq() || !parsed.txes[0].splitted_dsts[1].addr.is_pq())
   { printf("FAIL: BQ destinations were not restored\n"); return false; }
   if (memcmp(parsed.txes[0].splitted_dsts[0].addr.pq_kyber_pk->data(),
-             recip.get_keys().m_account_address.pq_kyber_pk->data(), ML_KEM_768_PUBLIC_KEY_BYTES) != 0)
+             recip.get_keys().m_account_address.pq_kyber_pk->data(), ML_KEM_1024_PUBLIC_KEY_BYTES) != 0)
   { printf("FAIL: the restored payee ML-KEM key is wrong\n"); return false; }
   if (!parsed.txes[0].change_dts.addr.is_pq())
   { printf("FAIL: the BQ change address was not restored\n"); return false; }
@@ -230,26 +230,26 @@ static bool test_bq_roundtrip_and_no_secrets()
   // ---- the restored material actually authorises the spend (validator checks c and d) ---
   pq_public_key opk; pq_secret_key osk;
   if (!pqc_keygen_output_dsa(*rsrc.pq_ss, rsrc.real_output_in_tx_index, opk, osk))
-  { printf("FAIL: per-output ML-DSA-65 derivation from the restored secret\n"); return false; }
+  { printf("FAIL: per-output ML-DSA-87 derivation from the restored secret\n"); return false; }
   pq_public_key opk_hot; pq_secret_key osk_hot;
   if (!pqc_keygen_output_dsa(ss_hot, src.real_output_in_tx_index, opk_hot, osk_hot))
-  { printf("FAIL: per-output ML-DSA-65 derivation (reference)\n"); return false; }
-  if (memcmp(opk.dilithium3_pk, opk_hot.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES) != 0)
+  { printf("FAIL: per-output ML-DSA-87 derivation (reference)\n"); return false; }
+  if (memcmp(opk.dilithium_pk, opk_hot.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES) != 0)
   { printf("FAIL: the cold machine derived a different per-output ML-DSA key (check c would reject)\n"); return false; }
 
   crypto::public_key P;
   for (int i = 0; i < 32; ++i) ((uint8_t *)P.data)[i] = (uint8_t)(0x44 + i);
   uint8_t tag_cold[32], tag_chain[32];
-  pqc_compute_bind_tag((const uint8_t *)&P, 32, opk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, tag_cold);
-  pqc_compute_bind_tag((const uint8_t *)&P, 32, opk_hot.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, tag_chain);
+  pqc_compute_bind_tag((const uint8_t *)&P, 32, opk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, tag_cold);
+  pqc_compute_bind_tag((const uint8_t *)&P, 32, opk_hot.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, tag_chain);
   if (memcmp(tag_cold, tag_chain, 32) != 0)
   { printf("FAIL: binding tag mismatch (validator check c)\n"); return false; }
 
   uint8_t prefix_hash[32];
   for (int i = 0; i < 32; ++i) prefix_hash[i] = (uint8_t)(0x77 ^ i);
   pq_tx_sig sig;
-  if (!pqc_tx_sign(prefix_hash, sizeof(prefix_hash), osk.dilithium3_sk, ML_DSA_65_SECRET_KEY_BYTES,
-                   opk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, sig))
+  if (!pqc_tx_sign(prefix_hash, sizeof(prefix_hash), osk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
+                   opk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, sig))
   { printf("FAIL: the cold machine could not sign with the restored per-output key\n"); return false; }
   if (!pqc_tx_verify(prefix_hash, sizeof(prefix_hash), sig))
   { printf("FAIL: the cold-produced signature does not verify (validator check d)\n"); return false; }
@@ -273,7 +273,7 @@ static bool test_bq_subaddress_source()
   pq_stealth_keys subkeys;
   if (!generate_pq_subaddress_keys(ck, sub, subkeys)) { printf("FAIL: subaddress keygen\n"); return false; }
   kyber_ciphertext ct; kyber_shared_secret ss;
-  if (!pqc_stealth_encaps(subkeys.kyber_pk, ML_KEM_768_PUBLIC_KEY_BYTES, ct, ss)) { printf("FAIL: encaps\n"); return false; }
+  if (!pqc_stealth_encaps(subkeys.kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES, ct, ss)) { printf("FAIL: encaps\n"); return false; }
 
   const auto export_with = [&](const subaddress_index &claimed, std::string &blob)
   {
@@ -303,7 +303,7 @@ static bool test_bq_subaddress_source()
   { printf("FAIL: the subaddress index did not travel with the ciphertext\n"); return false; }
   cold.restore_pq_construction_data(parsed);
   const auto &rsrc = parsed.txes[0].sources[0];
-  if (!rsrc.pq_ss || memcmp(rsrc.pq_ss->ss, ss.ss, ML_KEM_768_SHARED_SECRET_BYTES) != 0)
+  if (!rsrc.pq_ss || memcmp(rsrc.pq_ss->ss, ss.ss, ML_KEM_1024_SHARED_SECRET_BYTES) != 0)
   { printf("FAIL: the cold signer did not recover the subaddress output's secret\n"); return false; }
 
   // A set naming the wrong subaddress must be refused, not signed into an invalid spend.
@@ -391,14 +391,27 @@ static bool test_unknown_file_version_is_refused()
   if (blob.empty()) { printf("FAIL: dump\n"); return false; }
 
   const size_t vpos = strlen("Monero unsigned tx set");
-  blob[vpos] = '\007';   // a version no released wallet knows
-  tools::wallet2::unsigned_tx_set parsed{};
-  if (w.parse_unsigned_tx_from_str(blob, parsed))
-  { printf("FAIL: a file with an unknown version byte was accepted — an older wallet could\n"
-           "      likewise accept a v4 set and sign a BQ spend as a classic one\n"); return false; }
+  {
+    std::string bad = blob;
+    bad[vpos] = '\010';   // a version no released wallet knows (\007 is the PQ-4 BQ set since 3 Dec 2026)
+    tools::wallet2::unsigned_tx_set parsed{};
+    if (w.parse_unsigned_tx_from_str(bad, parsed))
+    { printf("FAIL: a file with an unknown version byte was accepted — an older wallet could\n"
+             "      likewise accept a BQ set and sign a BQ spend as a classic one\n"); return false; }
+  }
+  // PQ-4: \006 is the retired level-3 BQ set (ML-KEM-768). Its pq_data no longer parses and the
+  // BQ keys it refers to no longer exist, so this build refuses it outright, whatever it holds.
+  {
+    std::string old = blob;
+    old[vpos] = '\006';
+    tools::wallet2::unsigned_tx_set parsed{};
+    if (w.parse_unsigned_tx_from_str(old, parsed))
+    { printf("FAIL: a \\006 (level-3, pre-PQ-4) unsigned set was accepted\n"); return false; }
+  }
 
   printf("PASS: an unknown file version byte is refused — that is the guard that makes a\n"
-         "      pre-v4 wallet reject a \\006 BQ set instead of mis-signing it\n");
+         "      pre-v4 wallet reject a BQ set instead of mis-signing it — and so is a \\006\n"
+         "      set made by a level-3 build before PQ-4\n");
   return true;
 }
 

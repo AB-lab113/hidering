@@ -7,9 +7,9 @@
 // Doc: docs/audit/CRIT-3_sender_can_reclaim_bq_output_2026-09-11.md
 //
 // THE BUG. A transparent BQ spend (txin_to_key_pq) was authorised by:
-//   * the per-output ML-DSA-65 key, derived from (ss, output index)          (checks c, d)
+//   * the per-output ML-DSA-87 key, derived from (ss, output index)          (checks c, d)
 //   * the output's amount and blinding mask                                  (check b2)
-//   * an account-level ML-DSA-65 signature by ANY key (C-1: not bound to the owner)
+//   * an account-level ML-DSA-87 signature by ANY key (C-1: not bound to the owner)
 // with Keccak(P') — a public value — as double-spend marker. ss is the ML-KEM shared secret, which
 // the SENDER obtains from pqc_stealth_encaps when it builds the output (cryptonote_tx_utils.cpp:
 // `kss`); honest code merely wipes it. The amount and the mask are the sender's too: it chose one
@@ -113,7 +113,7 @@ namespace
       if (in.type() == typeid(txin_to_key_pq))
       {
         txin_to_key_pq &p = boost::get<txin_to_key_pq>(in);
-        memset(p.auth.sig, 0, ML_DSA_65_SIGNATURE_BYTES);
+        memset(p.auth.sig, 0, ML_DSA_87_SIGNATURE_BYTES);
         memset(&p.owner_sig, 0, sizeof(p.owner_sig));
       }
     return get_transaction_prefix_hash(tx);
@@ -164,10 +164,10 @@ namespace
     v.b2 = out.C == rct::commit(in.amount, in.mask);
     // (c) — the C-1 binding: the revealed authorisation key must open the commitment the
     // creator of the output bound to it, under the per-output blind the spender reveals.
-    if (in.auth_type == PQ_AUTH_TYPE_MLDSA65)
+    if (in.auth_type == PQ_AUTH_TYPE_MLDSA87)
     {
       uint8_t commit[32], expect[32];
-      pqc_compute_auth_commit(in.auth_type, in.auth.pk, ML_DSA_65_PUBLIC_KEY_BYTES, commit);
+      pqc_compute_auth_commit(in.auth_type, in.auth.pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit);
       pqc_compute_bind_tag_v2(in.auth_type, (const uint8_t *)&in.real_output_key, 32,
                               commit, (const uint8_t *)&in.auth_blind, expect);
       v.c = !memcmp(expect, &out.bind_tag, 32);
@@ -357,9 +357,9 @@ int main()
     // preimage of the victim's commitment. It fills the blind correctly (it has ss).
     pq_public_key dpk; pq_secret_key dsk;
     pqc_keygen(dpk, dsk);
-    in.auth_type = PQ_AUTH_TYPE_MLDSA65;
+    in.auth_type = PQ_AUTH_TYPE_MLDSA87;
     pqc_compute_auth_blind(ss, i, (uint8_t *)&in.auth_blind);
-    memcpy(in.auth.pk, dpk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES);
+    memcpy(in.auth.pk, dpk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES);
     forged.vin.push_back(in);
     tx_out o{};
     o.amount = 5 * HRG - HRG / 100;
@@ -372,8 +372,8 @@ int main()
 
     const crypto::hash msg = get_transaction_prefix_hash(forged);   // sigs zero
     pq_tx_sig s;
-    pqc_tx_sign((const uint8_t *)&msg, sizeof(msg), dsk.dilithium3_sk, ML_DSA_65_SECRET_KEY_BYTES,
-                dpk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, s);
+    pqc_tx_sign((const uint8_t *)&msg, sizeof(msg), dsk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
+                dpk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, s);
     crypto::secret_key hs, t_tweak, x_guess;
     crypto::derivation_to_scalar(d_sender, i, hs);
     derive_bq_output_tweak(ss, i, t_tweak);
@@ -383,7 +383,7 @@ int main()
     crypto::signature owner;
     crypto::generate_signature(msg, x_guess_pub, x_guess, owner);
     txin_to_key_pq &fin = boost::get<txin_to_key_pq>(forged.vin[0]);
-    memcpy(fin.auth.sig, s.sig, ML_DSA_65_SIGNATURE_BYTES);
+    memcpy(fin.auth.sig, s.sig, ML_DSA_87_SIGNATURE_BYTES);
     fin.owner_sig = owner;
 
     const verdict v = validate(forged, 0, out);
@@ -421,12 +421,12 @@ int main()
         transaction q = forged;
         txin_to_key_pq &qin = boost::get<txin_to_key_pq>(q.vin[0]);
         memset(&qin.owner_sig, 0, sizeof(qin.owner_sig));
-        memset(qin.auth.sig, 0, ML_DSA_65_SIGNATURE_BYTES);
+        memset(qin.auth.sig, 0, ML_DSA_87_SIGNATURE_BYTES);
         const crypto::hash qmsg = get_transaction_prefix_hash(q);
         pq_tx_sig qs;
-        pqc_tx_sign((const uint8_t *)&qmsg, sizeof(qmsg), dsk.dilithium3_sk, ML_DSA_65_SECRET_KEY_BYTES,
-                    dpk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, qs);
-        memcpy(qin.auth.sig, qs.sig, ML_DSA_65_SIGNATURE_BYTES);
+        pqc_tx_sign((const uint8_t *)&qmsg, sizeof(qmsg), dsk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
+                    dpk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, qs);
+        memcpy(qin.auth.sig, qs.sig, ML_DSA_87_SIGNATURE_BYTES);
         crypto::generate_signature(qmsg, out.P, x_real, qin.owner_sig);
         const verdict qv = validate(q, 0, out);
         print("QUANTUM sender: holds ss AND the one-time secret x' (as if by Shor)", qv);

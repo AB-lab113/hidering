@@ -61,7 +61,7 @@ static bool expand_tx_and_ver_rct_non_sem(transaction& tx, const rct::ctkeyM& mi
 
     // Check CLSAG/MLSAG size against transaction input.
     // HIDERING Phase 5 (HFv16): a hybrid transaction's ring signatures cover its RING inputs
-    // only — the transparent post-quantum ones are authorised by per-input ML-DSA-65 signatures
+    // only — the transparent post-quantum ones are authorised by per-input ML-DSA-87 signatures
     // instead. Construction and consensus both put every ring input first, so the signatures
     // line up with vin[0, n_ring). n_ring == tx.vin.size() for every classic transaction.
     size_t n_ring = 0;
@@ -191,7 +191,7 @@ static bool ver_non_input_consensus_templated(TxForwardIt tx_begin, TxForwardIt 
         // HIDERING Phase 5 (HFv16): a transparent post-quantum (BQ...) spend is a version-2 tx with
         // NO RingCT signature (rct_signatures.type == RCTTypeNull) — its amounts are revealed and
         // balanced by the consensus revealed-amount conservation rule, and its inputs are authorised
-        // by per-input ML-DSA-65 signatures. It carries no commitments/range proofs, so it must NOT
+        // by per-input ML-DSA-87 signatures. It carries no commitments/range proofs, so it must NOT
         // be fed to ver_mixed_rct_semantics (which would fail it). Exclude RCTTypeNull v2 txs (only
         // produced at/after HFv16); every classic RingCT v2 tx is still batch-verified as before.
         if (tx.version >= 2 && tx.rct_signatures.type != rct::RCTTypeNull)

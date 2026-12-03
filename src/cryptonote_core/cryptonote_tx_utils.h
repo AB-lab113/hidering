@@ -62,7 +62,7 @@ namespace cryptonote
     bool is_pq = false;
     boost::optional<crypto::pqc::kyber_shared_secret> pq_ss;
 
-    // The ML-KEM-768 CIPHERTEXT that encapsulated to the output being spent — i.e. the
+    // The ML-KEM-1024 CIPHERTEXT that encapsulated to the output being spent — i.e. the
     // public half of what produced pq_ss. Also not serialised here, but unlike pq_ss it is
     // safe to transmit: cold signing carries THIS to the offline machine, which decapsulates
     // it with its own pq_keys to recompute pq_ss locally (see unsigned_tx_set::pq_data).
@@ -145,7 +145,7 @@ namespace cryptonote
 
   //---------------------------------------------------------------
   // HIDERING Phase 5 (HFv16, audit E-4): derive the per-output BQ... one-time-key tweak
-  // scalar from a ML-KEM-768 shared secret, with domain separation AND output-index binding
+  // scalar from a ML-KEM-1024 shared secret, with domain separation AND output-index binding
   // (so two BQ outputs never share a tweak), and reject a degenerate zero scalar. This is
   // the SINGLE source of truth shared by the sender (construct_tx, folds t into P) and the
   // receiver (wallet2 scan, recovers t to detect/spend). Returns false on a zero scalar.

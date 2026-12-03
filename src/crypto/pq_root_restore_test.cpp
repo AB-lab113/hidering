@@ -210,17 +210,17 @@ static bool test_restore_from_both_seeds()
   { printf("FAIL: the BQ address did not survive the restore\n"); return false; }
   if (!b.pq_root || memcmp(&*a.pq_root, &*b.pq_root, sizeof(crypto::secret_key)) != 0)
   { printf("FAIL: the restored post-quantum root differs\n"); return false; }
-  if (memcmp(a.pq_keys->kyber_sk, b.pq_keys->kyber_sk, ML_KEM_768_SECRET_KEY_BYTES) != 0)
-  { printf("FAIL: the restored ML-KEM-768 secret key differs\n"); return false; }
-  if (memcmp(a.pq_dilithium->dilithium_sk, b.pq_dilithium->dilithium_sk, ML_DSA_65_SECRET_KEY_BYTES) != 0)
-  { printf("FAIL: the restored ML-DSA-65 secret key differs\n"); return false; }
+  if (memcmp(a.pq_keys->kyber_sk, b.pq_keys->kyber_sk, ML_KEM_1024_SECRET_KEY_BYTES) != 0)
+  { printf("FAIL: the restored ML-KEM-1024 secret key differs\n"); return false; }
+  if (memcmp(a.pq_dilithium->dilithium_sk, b.pq_dilithium->dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES) != 0)
+  { printf("FAIL: the restored ML-DSA-87 secret key differs\n"); return false; }
   // Subaddresses follow, because they are redrived from the root and from nothing else.
   for (const subaddress_index idx : {subaddress_index{0, 3}, subaddress_index{2, 11}})
   {
     pq_stealth_keys s1{}, s2{};
     if (!generate_pq_subaddress_keys(a, idx, s1) || !generate_pq_subaddress_keys(b, idx, s2))
     { printf("FAIL: BQ subaddress derivation (%u,%u)\n", idx.major, idx.minor); return false; }
-    if (memcmp(s1.kyber_sk, s2.kyber_sk, ML_KEM_768_SECRET_KEY_BYTES) != 0)
+    if (memcmp(s1.kyber_sk, s2.kyber_sk, ML_KEM_1024_SECRET_KEY_BYTES) != 0)
     { printf("FAIL: BQ subaddress (%u,%u) differs after restore\n", idx.major, idx.minor); return false; }
   }
 

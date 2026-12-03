@@ -212,8 +212,8 @@
 #define HF_VERSION_VIEW_TAGS                    15
 #define HF_VERSION_2021_SCALING                 15
 
-// HIDERING Phase 5 — Post-Quantum additive hard fork (ML-DSA-65 + ML-KEM-768).
-// HFv16 introduces the ML-KEM-768-based BQ... addresses and the per-input ML-DSA-65
+// HIDERING Phase 5 — Post-Quantum additive hard fork (ML-DSA-87 + ML-KEM-1024).
+// HFv16 introduces the ML-KEM-1024-based BQ... addresses and the per-input ML-DSA-87
 // authorisation of their transparent spends. HF_HEIGHT_PQ is a placeholder height: the
 // fork is registered in the schedule but inactive until mainnet reaches it.
 //
@@ -226,7 +226,7 @@
 #define HF_VERSION_PQ                           16
 #define HF_HEIGHT_PQ                            2000000ULL
 
-// Phase 5 (HFv16): tx_extra tag that carried the account-level ML-DSA-65 signature
+// Phase 5 (HFv16): tx_extra tag that carried the account-level ML-DSA signature
 // (pk + sig). That field was removed by spec 2e §2.1: the wallet no longer builds it and
 // the validator rejects any transaction that carries it at/after HF_VERSION_PQ (see
 // blockchain.cpp). The tag and its field type stay defined because the validator still
@@ -234,9 +234,9 @@
 // tx_extra.h (0x00..0x04, 0xDE) — 0x06 is unused there.
 static const uint8_t TX_EXTRA_TAG_PQ_SIG = 0x06;
 
-// Phase 5 (HFv16): tx_extra tag carrying a ML-KEM-768 KEM ciphertext for a BQ...
+// Phase 5 (HFv16): tx_extra tag carrying a ML-KEM-1024 KEM ciphertext for a BQ...
 // post-quantum stealth output. Layout (decision 4, design 2b option B3):
-//   [ 0x07 | output_index:varint | sel_tag:8 | ct:1088 ]   (1098 bytes for index < 128)
+//   [ 0x07 | output_index:varint | sel_tag:8 | ct:1568 ]   (1578 bytes for index < 128)
 // sel_tag is the blinded subaddress selection tag (crypto/pqc.h). One such field is emitted
 // per BQ... destination. Tag 0x07 is unused
 // by the classic tx_extra tags. Only emitted once hf_version >= HF_VERSION_PQ;
@@ -246,7 +246,7 @@ static const uint8_t TX_EXTRA_TAG_KYBER_CT = 0x07;
 // Phase 5 (HFv16, Option-2-transparent / A1): tx_extra tag carrying a post-quantum
 // BINDING tag for a BQ... output. Layout: [ 0x08 | output_index:varint | bind_tag:32 ].
 // bind_tag = Keccak("HRG_PQ_BIND_v1" || P'_i || dsa_pk_i), where dsa_pk_i is the
-// per-output ML-DSA-65 public key derived from the KEM shared secret. It commits the
+// per-output ML-DSA-87 public key derived from the KEM shared secret. It commits the
 // (transparent, later-revealed) output key P'_i to the ML-DSA key that will be required
 // to authorise its spend, so a transparent txin_to_key_pq cannot substitute an
 // attacker-chosen ML-DSA key. Tag 0x08 is unused by the classic tx_extra tags. Only
@@ -277,15 +277,19 @@ static const uint8_t TX_EXTRA_TAG_PQ_BIND = 0x08;
 #define MAX_TX_EXTRA_SIZE                       3000
 
 // Phase 5 caveat 3 — CONSENSUS CHANGE, ACTIVATES WITH HFv16 ONLY.
-// A post-quantum BQ... transaction must fit the ML-DSA-65 signature field
-// (1 tag + pk 1952 + sig 3309 = 5262 bytes) plus one ML-KEM-768 ciphertext per BQ
-// output (1 tag + 1088 bytes), which blows past the classic 3000-byte limit.
+// A post-quantum BQ... transaction carries one ML-KEM-1024 ciphertext field per BQ output
+// (1 tag + 1 index + 8 sel_tag + 1568 bytes) plus a 34-byte binding field, 1612 bytes per BQ
+// output, which blows past the classic 3000-byte limit. (Spec 2e moved the ML-DSA
+// authorisation out of tx_extra into the input itself.)
+// PQ-4 (3 Dec 2026): raised from 8192 to 12288 with the move to ML-KEM-1024 (1612 bytes per BQ
+// output instead of 1132), so the measured budget stays at 7 BQ outputs per transaction
+// (pq_subaddress_test measures it on real transactions).
 // MAX_TX_EXTRA_SIZE stays 3000 for the live chain (hf < HF_VERSION_PQ) — the
 // tx_pool relay check and non-PQ construction are unchanged. This larger ceiling
 // is consulted ONLY on paths gated by hf_version >= HF_VERSION_PQ, so the current
 // chain is untouched. When HFv16 activates, the gated check below becomes the
 // effective limit for PQ transactions.
-#define MAX_TX_EXTRA_SIZE_PQ                    8192
+#define MAX_TX_EXTRA_SIZE_PQ                    12288
 
 // New constants are intended to go here
 namespace config
@@ -298,7 +302,7 @@ namespace config
   uint64_t const CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX = 60;
   uint64_t const CRYPTONOTE_PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX = 61;
   uint64_t const CRYPTONOTE_PUBLIC_SUBADDRESS_BASE58_PREFIX = 62;
-  // Phase 5 (HFv16): post-quantum address tag carrying a ML-KEM-768 public key.
+  // Phase 5 (HFv16): post-quantum address tag carrying a ML-KEM-1024 public key.
   // get_account_address_{as,from}_str_pq() key on this NUMERIC value.
   //
   // Step 6 mnemonic-prefix tuning: the human-readable BQ... address now actually
@@ -317,25 +321,26 @@ namespace config
   // COLLISION NOTE: 62 also equals CRYPTONOTE_PUBLIC_SUBADDRESS_BASE58_PREFIX above. It is
   // the *only* tag that can render literal "BQ", so the prefix is intentionally shared.
   // This is unambiguous because the two address types differ in decoded payload SIZE
-  // (subaddress = 2*32 = 64 bytes; BQ = marker + 2*32 + 1184 = 1249 bytes): each parser
+  // (subaddress = 2*32 = 64 bytes; BQ = marker + auth_ver + 2*32 + 1568 + auth_commit 32 = 1666 bytes since PQ-4): each parser
   // size-checks before accepting, so a subaddress never parses as BQ and vice-versa.
   uint64_t const CRYPTONOTE_PQ_ADDRESS_PREFIX = 62;
   // Fixed leading byte of the BQ... address payload (before spend|view|kyber). Its sole
   // purpose is to pin the rendered base58 prefix to "BQ"; the parser validates it.
   uint8_t const CRYPTONOTE_PQ_ADDRESS_MARKER = 0x33;
-  // Decision 4 (design 2b): the marker of a BQ SUBADDRESS. Same 1249-byte payload, second
+  // Decision 4 (design 2b): the marker of a BQ SUBADDRESS. Same 1666-byte payload, second
   // value in the [0x29,0x41] window so it still renders "BQ"; a sender needs to tell the two
   // apart for the same reason the classic 60/62 prefixes exist (r*D tx key, additional keys).
   uint8_t const CRYPTONOTE_PQ_SUBADDRESS_MARKER = 0x35;
   // Spec 2e (T4): the version/capacity byte of the BQ address payload, sitting immediately
   // after the marker — i.e. BEFORE any interpretable field, so a parser can reject a version
   // it does not know without having parsed anything. It selects how the trailing 32-byte
-  // auth_commit is opened; 0x01 = ML-DSA-65 identity key per (sub)address.
+  // auth_commit is opened; 0x02 = ML-DSA-87 identity key per (sub)address (PQ-4). 0x01 was the
+  // never-activated ML-DSA-65 version; a 0x01 address is rejected like any unknown version.
   //
   // It lands in the FIRST 8-byte base58 block (varint(62) | marker | auth_ver | B[0..4]), so
   // like the marker it has to be checked empirically against the rendered "BQ" prefix before
   // any new value is allocated (see pq_address_test, which does exactly that).
-  uint8_t const CRYPTONOTE_PQ_ADDRESS_AUTH_VER = 0x01;
+  uint8_t const CRYPTONOTE_PQ_ADDRESS_AUTH_VER = 0x02;
   uint16_t const P2P_DEFAULT_PORT = 19740;
   uint16_t const RPC_DEFAULT_PORT = 19741;
   uint16_t const ZMQ_RPC_DEFAULT_PORT = 19742;

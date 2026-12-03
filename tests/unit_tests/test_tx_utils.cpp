@@ -152,31 +152,37 @@ TEST(parse_tx_extra, handles_pub_key_and_padding)
 namespace
 {
   // tx_extra_pq_sig is a BLOB_SERIALIZER: on the wire it is [0x06][pk||sig].
-  // HIDERING Phase 5 (C2): reference the canonical ML-DSA-65 (FIPS 204) sizes from crypto::pqc
+  // HIDERING Phase 5 (C2): reference the canonical ML-DSA-87 (FIPS 204) sizes from crypto::pqc
   // rather than literals, so a future liboqs/size change can never silently desync this test.
-  const size_t PQ_SIG_BODY = crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES + crypto::pqc::ML_DSA_65_SIGNATURE_BYTES;
+  const size_t PQ_SIG_BODY = crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES + crypto::pqc::ML_DSA_87_SIGNATURE_BYTES;
 }
 
-// HIDERING Phase 5 (C2): pin the FIPS-final ML-DSA-65 / ML-KEM-768 sizes. The Step-9 migration
-// (liboqs 0.10.1→0.15.0) moved ML-DSA-65 sk 4000→4032 and sig 3293→3309; these are the values the
+// HIDERING Phase 5 (C2): pin the FIPS-final ML-DSA / ML-KEM sizes. The Step-9 migration
+// (liboqs 0.10.1→0.15.0) moved ML-DSA-65 sk 4000→4032 and sig 3293→3309; PQ-4 (3 Dec 2026) then
+// moved BQ from ML-DSA-65 / ML-KEM-768 to ML-DSA-87 / ML-KEM-1024. These are the values the
 // tx_extra PQ fields, the wallet BQ blobs and the validator all assume. If liboqs ever changes a
 // size, this test fails loudly instead of letting a wire/format mismatch slip through.
-TEST(pqc_sizes, ml_dsa_65_and_ml_kem_768_are_fips_final)
+TEST(pqc_sizes, ml_dsa_87_and_ml_kem_1024_are_fips_final)
 {
-  EXPECT_EQ(1952u, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES);
-  EXPECT_EQ(4032u, crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES);   // FIPS 204 (was 4000 in the draft)
-  EXPECT_EQ(3309u, crypto::pqc::ML_DSA_65_SIGNATURE_BYTES);    // FIPS 204 (was 3293 in the draft)
-  EXPECT_EQ(1184u, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
-  EXPECT_EQ(2400u, crypto::pqc::ML_KEM_768_SECRET_KEY_BYTES);
-  EXPECT_EQ(1088u, crypto::pqc::ML_KEM_768_CIPHERTEXT_BYTES);
-  EXPECT_EQ(32u,   crypto::pqc::ML_KEM_768_SHARED_SECRET_BYTES);
+  EXPECT_EQ(2592u, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES);   // FIPS 204
+  EXPECT_EQ(4896u, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES);   // FIPS 204
+  EXPECT_EQ(4627u, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES);    // FIPS 204
+  EXPECT_EQ(1568u, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES); // FIPS 203
+  EXPECT_EQ(3168u, crypto::pqc::ML_KEM_1024_SECRET_KEY_BYTES); // FIPS 203
+  EXPECT_EQ(1568u, crypto::pqc::ML_KEM_1024_CIPHERTEXT_BYTES); // FIPS 203
+  EXPECT_EQ(32u,   crypto::pqc::ML_KEM_1024_SHARED_SECRET_BYTES);
   // on-wire tx_extra_pq_sig body = pk||sig
-  EXPECT_EQ(5261u, PQ_SIG_BODY);
+  EXPECT_EQ(7219u, PQ_SIG_BODY);
+  // PQ-4: the level-3 sizes kept only to read a .keys file written before 3 Dec 2026
+  EXPECT_EQ(1184u, crypto::pqc::LEGACY_ML_KEM_768_PUBLIC_KEY_BYTES);
+  EXPECT_EQ(2400u, crypto::pqc::LEGACY_ML_KEM_768_SECRET_KEY_BYTES);
+  EXPECT_EQ(1952u, crypto::pqc::LEGACY_ML_DSA_65_PUBLIC_KEY_BYTES);
+  EXPECT_EQ(4032u, crypto::pqc::LEGACY_ML_DSA_65_SECRET_KEY_BYTES);
 }
 
 TEST(parse_tx_extra, rejects_padding_before_pq_sig)
 {
-  // [pubkey][padding 0x00 + zeros][pq_sig 0x06 + 5261 bytes]: the greedy padding parser
+  // [pubkey][padding 0x00 + zeros][pq_sig 0x06 + 7219 bytes]: the greedy padding parser
   // consumes the 0x06 tag byte as "padding", sees it is non-zero, and rejects the whole
   // tx_extra. This is exactly the chain-halting layout H2 prevents from ever being emitted.
   std::vector<uint8_t> extra;
@@ -185,19 +191,19 @@ TEST(parse_tx_extra, rejects_padding_before_pq_sig)
   extra.push_back(TX_EXTRA_TAG_PADDING);            // 0x00
   extra.insert(extra.end(), 99, 0x00);              // padding zeros
   extra.push_back(0x06);                            // TX_EXTRA_TAG_PQ_SIG
-  extra.insert(extra.end(), PQ_SIG_BODY, 0x00);     // ML-DSA-65 pk||sig body
+  extra.insert(extra.end(), PQ_SIG_BODY, 0x00);     // ML-DSA-87 pk||sig body
   std::vector<cryptonote::tx_extra_field> tx_extra_fields;
   ASSERT_FALSE(cryptonote::parse_tx_extra(extra, tx_extra_fields));
 }
 
 TEST(parse_tx_extra, accepts_pq_sig_as_terminal_field)
 {
-  // [pubkey][pq_sig 0x06 + 5261 bytes] with NO 0x00 padding: parses canonically, pq_sig last.
+  // [pubkey][pq_sig 0x06 + 7219 bytes] with NO 0x00 padding: parses canonically, pq_sig last.
   std::vector<uint8_t> extra;
   extra.push_back(TX_EXTRA_TAG_PUBKEY);
   extra.insert(extra.end(), 32, 0x11);              // pubkey
   extra.push_back(0x06);                            // TX_EXTRA_TAG_PQ_SIG
-  extra.insert(extra.end(), PQ_SIG_BODY, 0x00);     // ML-DSA-65 pk||sig body
+  extra.insert(extra.end(), PQ_SIG_BODY, 0x00);     // ML-DSA-87 pk||sig body
   std::vector<cryptonote::tx_extra_field> tx_extra_fields;
   ASSERT_TRUE(cryptonote::parse_tx_extra(extra, tx_extra_fields));
   ASSERT_EQ(2, tx_extra_fields.size());
@@ -226,18 +232,18 @@ TEST(pq_consensus, synthetic_key_image_is_deterministic_and_distinct)
   ASSERT_NE(0, memcmp(&ki1a, &ki2, sizeof(crypto::key_image)));
 }
 
-// HIDERING Phase 5 (C3, negative consensus — invalid ML-DSA-65 signature). The validator's check
-// (d) verifies the per-input ML-DSA-65 signature over the tx prefix hash; a flipped byte must fail.
+// HIDERING Phase 5 (C3, negative consensus — invalid ML-DSA-87 signature). The validator's check
+// (d) verifies the per-input ML-DSA-87 signature over the tx prefix hash; a flipped byte must fail.
 TEST(pq_consensus, invalid_ml_dsa_signature_is_rejected)
 {
   crypto::pqc::pq_public_key pk; crypto::pqc::pq_secret_key sk;
   ASSERT_TRUE(crypto::pqc::pqc_keygen(pk, sk));
   crypto::hash msg; for (size_t i = 0; i < sizeof(msg); ++i) ((uint8_t*)&msg)[i] = (uint8_t)(i * 5 + 3);
   crypto::pqc::pq_tx_sig sig;
-  memcpy(sig.pk, pk.dilithium3_pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES);
+  memcpy(sig.pk, pk.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES);
   ASSERT_TRUE(crypto::pqc::pqc_tx_sign((const uint8_t*)&msg, sizeof(msg),
-      sk.dilithium3_sk, crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES,
-      pk.dilithium3_pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES, sig));
+      sk.dilithium_sk, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES,
+      pk.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES, sig));
   ASSERT_TRUE(crypto::pqc::pqc_tx_verify((const uint8_t*)&msg, sizeof(msg), sig));   // honest verifies
   crypto::pqc::pq_tx_sig bad = sig; bad.sig[0] ^= 0xFF;
   ASSERT_FALSE(crypto::pqc::pqc_tx_verify((const uint8_t*)&msg, sizeof(msg), bad));  // tampered rejected
@@ -245,13 +251,13 @@ TEST(pq_consensus, invalid_ml_dsa_signature_is_rejected)
   ASSERT_FALSE(crypto::pqc::pqc_tx_verify((const uint8_t*)&msg, sizeof(msg), wrongkey));
 }
 
-// HIDERING Phase 5 (C3, negative consensus — malformed ML-KEM-768 ciphertext at parse). Since
-// decision 4 (design 2b) a tx_extra_kyber_ct is [0x07 | output_index varint | sel_tag 8 | ct 1088];
+// HIDERING Phase 5 (C3, negative consensus — malformed ML-KEM-1024 ciphertext at parse). Since
+// decision 4 (design 2b) a tx_extra_kyber_ct is [0x07 | output_index varint | sel_tag 8 | ct 1568];
 // a truncated one must fail the canonical TLV parser (the validator parses tx_extra canonically —
 // audit E-3 — and rejects malformed extra).
 TEST(pq_consensus, malformed_kyber_ct_fails_parse)
 {
-  // well-formed: [pubkey][kyber_ct 0x07 + index 0 + tag + 1088 bytes] parses
+  // well-formed: [pubkey][kyber_ct 0x07 + index 0 + tag + 1568 bytes] parses
   {
     std::vector<uint8_t> extra;
     extra.push_back(TX_EXTRA_TAG_PUBKEY);
@@ -259,7 +265,7 @@ TEST(pq_consensus, malformed_kyber_ct_fails_parse)
     extra.push_back(0x07); // TX_EXTRA_TAG_KYBER_CT
     extra.push_back(0x00); // output_index 0
     extra.insert(extra.end(), crypto::pqc::BQ_SEL_TAG_BYTES, 0x5A);
-    extra.insert(extra.end(), crypto::pqc::ML_KEM_768_CIPHERTEXT_BYTES, 0x00);
+    extra.insert(extra.end(), crypto::pqc::ML_KEM_1024_CIPHERTEXT_BYTES, 0x00);
     std::vector<cryptonote::tx_extra_field> fields;
     ASSERT_TRUE(cryptonote::parse_tx_extra(extra, fields));
     bool has_ct = false;
@@ -272,7 +278,7 @@ TEST(pq_consensus, malformed_kyber_ct_fails_parse)
       }
     ASSERT_TRUE(has_ct);
   }
-  // malformed: kyber_ct truncated (body shorter than 1088) → canonical parse fails
+  // malformed: kyber_ct truncated (body shorter than 1568) → canonical parse fails
   {
     std::vector<uint8_t> extra;
     extra.push_back(TX_EXTRA_TAG_PUBKEY);
@@ -280,18 +286,18 @@ TEST(pq_consensus, malformed_kyber_ct_fails_parse)
     extra.push_back(0x07);
     extra.push_back(0x00);
     extra.insert(extra.end(), crypto::pqc::BQ_SEL_TAG_BYTES, 0x5A);
-    extra.insert(extra.end(), crypto::pqc::ML_KEM_768_CIPHERTEXT_BYTES - 50, 0x00); // truncated
+    extra.insert(extra.end(), crypto::pqc::ML_KEM_1024_CIPHERTEXT_BYTES - 50, 0x00); // truncated
     std::vector<cryptonote::tx_extra_field> fields;
     ASSERT_FALSE(cryptonote::parse_tx_extra(extra, fields));
   }
-  // the pre-decision-4 layout (bare 1088-byte ciphertext) no longer parses: the first ciphertext
+  // the pre-decision-4 layout (bare ciphertext, no index or tag) no longer parses: the first ciphertext
   // byte would be read as the index and the field would come out 9 bytes short
   {
     std::vector<uint8_t> extra;
     extra.push_back(TX_EXTRA_TAG_PUBKEY);
     extra.insert(extra.end(), 32, 0x11);
     extra.push_back(0x07);
-    extra.insert(extra.end(), crypto::pqc::ML_KEM_768_CIPHERTEXT_BYTES, 0x00);
+    extra.insert(extra.end(), crypto::pqc::ML_KEM_1024_CIPHERTEXT_BYTES, 0x00);
     std::vector<cryptonote::tx_extra_field> fields;
     ASSERT_FALSE(cryptonote::parse_tx_extra(extra, fields));
   }
@@ -414,9 +420,9 @@ TEST(pq_consensus, txin_to_key_pq_json_valid_and_wire_unchanged)
   in.spent_output_index = 281;
   for (size_t i = 0; i < sizeof(in.real_output_key); ++i)
     ((uint8_t*)&in.real_output_key)[i] = (uint8_t)(0x40 + i);
-  for (size_t i = 0; i < crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES; ++i)
+  for (size_t i = 0; i < crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES; ++i)
     in.auth.pk[i] = (uint8_t)(i & 0xFF);
-  for (size_t i = 0; i < crypto::pqc::ML_DSA_65_SIGNATURE_BYTES; ++i)
+  for (size_t i = 0; i < crypto::pqc::ML_DSA_87_SIGNATURE_BYTES; ++i)
     in.auth.sig[i] = (uint8_t)((i * 7 + 13) & 0xFF);
   tx.vin.push_back(in);
 
@@ -433,7 +439,7 @@ TEST(pq_consensus, txin_to_key_pq_json_valid_and_wire_unchanged)
   tx.extra.insert(tx.extra.end(), 32, 0x11);
 
   // mask, owner_sig and auth_blind are left zero (value-initialised): the pin below was taken
-  // that way. auth_type is the struct's default, PQ_AUTH_TYPE_MLDSA65.
+  // that way. auth_type is the struct's default, PQ_AUTH_TYPE_MLDSA87.
 
   // (1) WIRE FORMAT PIN. binary_archive::tag() is a no-op, so the tag("auth") JSON fix must not
   // move these. They move ONLY when txin_to_key_pq deliberately gains a field — legitimate while
@@ -445,16 +451,27 @@ TEST(pq_consensus, txin_to_key_pq_json_valid_and_wire_unchanged)
   //   5512  spec 2e (12 Sep): dsa -> a TYPED authorisation. +1 varint auth_type, +32 auth_blind;
   //         the 5261-byte ML-DSA blob is unchanged, it now carries the (sub)address identity key
   //         instead of a key derived from the shared secret. Measured, not predicted.
+  //   7470  PQ-4 (3 Dec 2026): ML-DSA-65 -> ML-DSA-87, under the new auth_type 0x02. The auth
+  //         blob grows from 5261 to 7219 bytes: pk 1952 -> 2592 (+640), sig 3309 -> 4627 (+1318),
+  //         +1958 in all. Predicted from the sizes, then measured.
   const cryptonote::blobdata blob = cryptonote::tx_to_blob(tx);
-  EXPECT_EQ(5512u, blob.size());
+  EXPECT_EQ(7470u, blob.size());
   crypto::hash blob_hash;
   crypto::cn_fast_hash(blob.data(), blob.size(), blob_hash);
-  EXPECT_EQ(std::string("229cbeb9357c418ae2d7e262c36d1702ce1d2bf049a65086dc265c30a4cfc111"), epee::string_tools::pod_to_hex(blob_hash));
+  EXPECT_EQ(std::string("bda2ae477662122f6e1b2fb7a9e510ced2926b1f9cad5834278bb6948ad76a44"), epee::string_tools::pod_to_hex(blob_hash));
 
   // (2a) spec 2e §2.2: an unknown authorisation type is rejected AT PARSE, never skipped.
   {
     cryptonote::transaction bad = tx;
     boost::get<cryptonote::txin_to_key_pq>(bad.vin[0]).auth_type = 0x7E;
+    const cryptonote::blobdata bad_blob = cryptonote::tx_to_blob(bad);
+    cryptonote::transaction parsed{};
+    EXPECT_FALSE(cryptonote::parse_and_validate_tx_from_blob(bad_blob, parsed));
+  }
+  // (2b) PQ-4: 0x01, the retired ML-DSA-65 type, is refused at parse like any unknown type.
+  {
+    cryptonote::transaction bad = tx;
+    boost::get<cryptonote::txin_to_key_pq>(bad.vin[0]).auth_type = 0x01;
     const cryptonote::blobdata bad_blob = cryptonote::tx_to_blob(bad);
     cryptonote::transaction parsed{};
     EXPECT_FALSE(cryptonote::parse_and_validate_tx_from_blob(bad_blob, parsed));
@@ -471,8 +488,8 @@ TEST(pq_consensus, txin_to_key_pq_json_valid_and_wire_unchanged)
   EXPECT_EQ(in.real_output_key, in2.real_output_key);
   EXPECT_EQ(in.auth_type, in2.auth_type);
   EXPECT_EQ(in.auth_blind, in2.auth_blind);
-  EXPECT_EQ(0, memcmp(in.auth.pk,  in2.auth.pk,  crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES));
-  EXPECT_EQ(0, memcmp(in.auth.sig, in2.auth.sig, crypto::pqc::ML_DSA_65_SIGNATURE_BYTES));
+  EXPECT_EQ(0, memcmp(in.auth.pk,  in2.auth.pk,  crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES));
+  EXPECT_EQ(0, memcmp(in.auth.sig, in2.auth.sig, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES));
   EXPECT_EQ(0, memcmp(&in.mask, &in2.mask, sizeof(in.mask)));
   EXPECT_EQ(0, memcmp(&in.owner_sig, &in2.owner_sig, sizeof(in.owner_sig)));
 

@@ -525,7 +525,7 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const cryptonote::t
   INSERT_INTO_JSON_OBJECT(dest, owner_sig, txin.owner_sig);
   INSERT_INTO_JSON_OBJECT(dest, auth_type, txin.auth_type);
   INSERT_INTO_JSON_OBJECT(dest, auth_blind, txin.auth_blind);
-  // auth is a 5261-byte POD (pk||sig) — too large for the stack-based to_hex::array generic
+  // auth is a 7219-byte POD (pk||sig) — too large for the stack-based to_hex::array generic
   // serializer, so emit it as a heap-allocated hex string.
   {
     const std::string auth_hex = epee::to_hex::string(epee::as_byte_span(txin.auth));

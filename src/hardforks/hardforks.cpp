@@ -44,7 +44,7 @@ const hardfork_t mainnet_hard_forks[] = {
   // height, time) tuples, hence the t=…000 / t=…001 spacing.
   { 1,  0, 0, 1713700000 },
   { 15, 1, 0, 1713700001 },
-  // Phase 5 — Post-Quantum additive hard fork (ML-DSA-65 + ML-KEM-768).
+  // Phase 5 — Post-Quantum additive hard fork (ML-DSA-87 + ML-KEM-1024).
   // Registered but INACTIVE: HF_HEIGHT_PQ (2,000,000) is a placeholder far above
   // the mainnet tip, so no block requires major_version 16 yet.
   // The activation height is not scheduled yet (target: 2027); a future release fixes it

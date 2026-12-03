@@ -52,7 +52,7 @@ namespace cryptonote {
   // Spec 2e: marker | auth_ver | spend | view | kem_pk | auth_commit.
   static constexpr size_t PQ_ADDRESS_PAYLOAD_SIZE =
       1 /*marker*/ + 1 /*auth_ver*/ + 2 * sizeof(crypto::public_key)
-      + crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES + 32 /*auth_commit*/;
+      + crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES + 32 /*auth_commit*/;
 
 
   struct integrated_address {
@@ -254,15 +254,15 @@ namespace cryptonote {
       {
         // HIDERING Phase 5: prefix 62 is shared with the post-quantum BQ... address.
         // Disambiguate by decoded payload size (subaddress = 64 bytes; BQ = PQ_ADDRESS_PAYLOAD_SIZE,
-        // 1282 since spec 2e). parse_binary does not reject trailing bytes, so without this guard
+        // 1666 since PQ-4, 1282 under spec 2e at level 3). parse_binary does not reject trailing bytes, so without this guard
         // a BQ blob would silently parse as a subaddress. The size is taken from the one
         // definition so the two cannot drift apart again.
         if (data.size() == PQ_ADDRESS_PAYLOAD_SIZE)
         {
-          // BQ... post-quantum address: parse the ML-KEM-768 key into info.address (is_pq()==true)
+          // BQ... post-quantum address: parse the ML-KEM-1024 key into info.address (is_pq()==true)
           // so a sender can encapsulate to it. The dedicated parser also checks the marker byte.
           // Short-circuit: the generic two-Ed25519-key parse_binary below only knows the 64-byte
-          // layout and would reject the 1249-byte BQ blob.
+          // layout and would reject the 1666-byte BQ blob.
           bool pq_is_subaddress = false;
           if (!get_account_address_from_str_pq(info.address, str, &pq_is_subaddress))
           {
@@ -354,12 +354,12 @@ namespace cryptonote {
   //-----------------------------------------------------------------------
   // HIDERING Phase 5 (HFv16): post-quantum BQ... address payload layout.
   // A BQ... address base58-encodes, under ::config::CRYPTONOTE_PQ_ADDRESS_PREFIX (62):
-  //   marker (1) | m_spend_public_key (32) | m_view_public_key (32) | kyber768_pk (1184)
+  //   marker (1) | m_spend_public_key (32) | m_view_public_key (32) | kyber_pk (1568)
   // Step 6: the leading CRYPTONOTE_PQ_ADDRESS_MARKER byte pins the rendered base58 prefix
-  // to "BQ" (the tag alone cannot — see cryptonote_config.h). The ML-KEM-768 key is carried
+  // to "BQ" (the tag alone cannot — see cryptonote_config.h). The ML-KEM-1024 key is carried
   // out-of-band of account_public_address's standard object serialization (which only
   // covers the two Ed25519 keys), so classic B... addresses are entirely unaffected. The
-  // 1249-byte payload size is also what disambiguates a BQ... address from a subaddress
+  // 1666-byte payload size is also what disambiguates a BQ... address from a subaddress
   // (64 bytes), which shares the numeric prefix 62.
   //-----------------------------------------------------------------------
   std::string get_account_address_as_str_pq(
@@ -369,7 +369,7 @@ namespace cryptonote {
     )
   {
     // BQ... addresses are mainnet-only for now (single ::config prefix).
-    CHECK_AND_ASSERT_MES(adr.is_pq(), std::string(), "get_account_address_as_str_pq: address carries no ML-KEM-768 key");
+    CHECK_AND_ASSERT_MES(adr.is_pq(), std::string(), "get_account_address_as_str_pq: address carries no ML-KEM-1024 key");
 
     // Spec 2e: a BQ address without its authorisation commitment is unspendable-by-design —
     // money sent to it could never be authorised post-quantum. Refuse to render one.
@@ -384,7 +384,7 @@ namespace cryptonote {
     blob.push_back(static_cast<char>(adr.pq_auth_ver));
     blob.append(reinterpret_cast<const char*>(&adr.m_spend_public_key), sizeof(crypto::public_key));
     blob.append(reinterpret_cast<const char*>(&adr.m_view_public_key), sizeof(crypto::public_key));
-    blob.append(reinterpret_cast<const char*>(adr.pq_kyber_pk->data()), crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+    blob.append(reinterpret_cast<const char*>(adr.pq_kyber_pk->data()), crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
     blob.append(reinterpret_cast<const char*>(adr.pq_auth_commit->data()), 32);
     return tools::base58::encode_addr(::config::CRYPTONOTE_PQ_ADDRESS_PREFIX, blob);
   }
@@ -445,10 +445,10 @@ namespace cryptonote {
     p += sizeof(crypto::public_key);
     memcpy(&out.m_view_public_key, p, sizeof(crypto::public_key));
     p += sizeof(crypto::public_key);
-    std::array<uint8_t, 1184> kpk;
-    memcpy(kpk.data(), p, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+    std::array<uint8_t, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES> kpk;
+    memcpy(kpk.data(), p, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
     out.pq_kyber_pk = kpk;
-    p += crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES;
+    p += crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES;
     std::array<uint8_t, 32> commit;
     memcpy(commit.data(), p, 32);
     out.pq_auth_commit = commit;

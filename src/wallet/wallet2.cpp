@@ -124,7 +124,10 @@ using namespace cryptonote;
 // BQ spend as if it were a classic ring spend. The file byte is the only thing an already
 // published binary rejects, so a v4 set gets \006 and old wallets refuse it loudly
 // ("Unsupported version in unsigned tx"). Classic sets keep \005 and stay byte-identical.
-#define UNSIGNED_TX_PREFIX_PQ "Monero unsigned tx set\006"
+// PQ-4 (3 Dec 2026): bumped again, \006 -> \007, with the move to ML-KEM-1024 / ML-DSA-87
+// (unsigned_tx_set v5). A \006 set holds ML-KEM-768 data that no longer parses; it is refused
+// with an explicit message instead of failing somewhere inside the parser.
+#define UNSIGNED_TX_PREFIX_PQ "Monero unsigned tx set\007"
 #define SIGNED_TX_PREFIX "Monero signed tx set\005"
 #define MULTISIG_UNSIGNED_TX_PREFIX "Monero multisig unsigned tx set\001"
 
@@ -1746,7 +1749,7 @@ void wallet2::update_pq_subaddresses()
     const bool ok = cryptonote::generate_pq_subaddress_keys(keys, idx, sk);
     crypto::pqc::bq_sel_tag fp;
     if (ok)
-      crypto::pqc::pqc_kem_pk_fingerprint(sk.kyber_pk, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES, fp);
+      crypto::pqc::pqc_kem_pk_fingerprint(sk.kyber_pk, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES, fp);
     memwipe(&sk, sizeof(sk));
     THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error, "Failed to derive a post-quantum (BQ) subaddress key");
     uint64_t key;
@@ -2258,7 +2261,7 @@ void wallet2::check_acc_out_precomp(const tx_out &o, const crypto::key_derivatio
 
   tx_scan_info.received = is_out_data->received[i];
   // HIDERING Phase 5 (HFv16): the cached is_out_data was precomputed without the BQ...
-  // un-tweak, so it can't see a BQ output. For a wallet owning a ML-KEM-768 key (pq_fields set),
+  // un-tweak, so it can't see a BQ output. For a wallet owning a ML-KEM-1024 key (pq_fields set),
   // if the cache says "not received", fall through to the full (un-tweaking) path so the
   // per-output match + received_via_pq_untweak flag are computed. No-op for classic wallets.
   if (!tx_scan_info.received && pq_fields)
@@ -2367,10 +2370,10 @@ void wallet2::scan_output(const cryptonote::transaction &tx, bool miner_tx, cons
     bool r = cryptonote::generate_key_image_helper_precomp(m_account.get_keys(), helper_out_key, tx_scan_info.received->derivation, i, tx_scan_info.received->index, tx_scan_info.in_ephemeral, tx_scan_info.ki, m_account.get_device());
     THROW_WALLET_EXCEPTION_IF(!r, error::wallet_internal_error, "Failed to generate key image");
     // HIDERING Phase 5 (HFv16): for a BQ... output the one-time key was tweaked by the
-    // sender's ML-KEM-768 KEM; fold the recovered tweak into in_ephemeral so the secret
+    // sender's ML-KEM-1024 KEM; fold the recovered tweak into in_ephemeral so the secret
     // matches the on-chain (tweaked) output key BEFORE the consistency check. Applied ONLY
     // when this output was matched via the un-tweak path (audit E-2), and bound to the
-    // output index `i` (audit E-4). No-op for wallets without a ML-KEM-768 key and for
+    // output index `i` (audit E-4). No-op for wallets without a ML-KEM-1024 key and for
     // classic outputs (so a classic output sharing a tx with a ML-KEM CT is never corrupted).
     apply_pq_output_tweak(tx, i, tx_scan_info);
     THROW_WALLET_EXCEPTION_IF(tx_scan_info.in_ephemeral.pub != output_public_key,
@@ -2404,7 +2407,7 @@ void wallet2::apply_pq_output_tweak(const cryptonote::transaction &tx, size_t ou
   if (!tx_scan_info.received_via_pq_untweak)
     return;
 
-  // Gate on the wallet actually owning a ML-KEM-768 decapsulation key. pq_keys is
+  // Gate on the wallet actually owning a ML-KEM-1024 decapsulation key. pq_keys is
   // boost::none for every existing/classic wallet. Multisig and background (view-only)
   // syncing have no usable in_ephemeral secret, so skip them.
   if (!m_account.get_keys().pq_keys || m_multisig || m_background_syncing)
@@ -2449,18 +2452,18 @@ void wallet2::verify_pq_tx_well_formed(const cryptonote::transaction &tx, const 
     else if (f.type() == typeid(cryptonote::tx_extra_pq_bind)) ++n_bind;
     else if (f.type() == typeid(cryptonote::tx_extra_pq_sig)) ++n_sig;
   }
-  THROW_WALLET_EXCEPTION_IF(n_ct != n_bq, error::wallet_internal_error, "BQ tx integrity: ML-KEM-768 ciphertext count does not match BQ destination count");
+  THROW_WALLET_EXCEPTION_IF(n_ct != n_bq, error::wallet_internal_error, "BQ tx integrity: ML-KEM-1024 ciphertext count does not match BQ destination count");
   // Spec 2e §3.4: one binding tag per BQ output. Without it the recipient cannot verify what
   // the output is bound to, and the spend could never pass check (c).
   THROW_WALLET_EXCEPTION_IF(n_bind != n_bq, error::wallet_internal_error, "BQ tx integrity: binding tag count does not match BQ destination count");
-  // Spec 2e §2.1: the account-level ML-DSA-65 signature (tx_extra 0x06) is gone for good.
+  // Spec 2e §2.1: the account-level ML-DSA-87 signature (tx_extra 0x06) is gone for good.
   // Emitting one now would be rejected by the validator; catch it here, before broadcast.
-  THROW_WALLET_EXCEPTION_IF(n_sig != 0, error::wallet_internal_error, "BQ tx integrity: removed account-level ML-DSA-65 signature field (0x06) present");
+  THROW_WALLET_EXCEPTION_IF(n_sig != 0, error::wallet_internal_error, "BQ tx integrity: removed account-level ML-DSA signature field (0x06) present");
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::get_pq_output_fields(const cryptonote::transaction_prefix &tx, pq_output_fields &out) const
 {
-  // Only a wallet owning a ML-KEM-768 decapsulation key (a BQ... wallet) can receive BQ
+  // Only a wallet owning a ML-KEM-1024 decapsulation key (a BQ... wallet) can receive BQ
   // outputs. pq_keys is boost::none for every classic/live-chain wallet, so this returns
   // false immediately and the scan path is byte-for-byte unchanged. Multisig and view-only
   // (background) syncing have no usable secret, so skip them too.
@@ -2805,8 +2808,8 @@ bool wallet2::prepare_pq_detection(const cryptonote::transaction &tx, const std:
 bool wallet2::recover_pq_spend_secret(const transfer_details &td, crypto::pqc::kyber_shared_secret &ss,
                                       crypto::pqc::kyber_ciphertext *ct_out) const
 {
-  // HIDERING Phase 5 (HFv16, A3). Re-derive the ML-KEM-768 shared secret that encapsulated to the
-  // BQ... output recorded in `td`, so the spend path can rebuild the per-output ML-DSA-65 key.
+  // HIDERING Phase 5 (HFv16, A3). Re-derive the ML-KEM-1024 shared secret that encapsulated to the
+  // BQ... output recorded in `td`, so the spend path can rebuild the per-output ML-DSA-87 key.
   // Returns false for a classic output / non-BQ wallet → the source is spent as a normal ring
   // input and the live chain is untouched.
   //
@@ -6087,6 +6090,22 @@ bool wallet2::load_keys_buf(const std::string& keys_buf, const epee::wipeable_st
       "this BQ... wallet predates the post-quantum root split (audit CRIT-4) and cannot be "
       "loaded; recreate it with --bq-wallet, which now issues a separate BQ seed");
 
+  // PQ-4 (3 Dec 2026): the BQ keys moved from ML-KEM-768 / ML-DSA-65 to ML-KEM-1024 / ML-DSA-87.
+  // A BQ wallet written by an earlier build stores level-3 blobs whose sizes no longer match,
+  // so account_keys loaded pq_root but dropped pq_keys / pq_dilithium (epee refuses a blob of
+  // the wrong size). Every BQ key derives from pq_root, so regenerate them here, after the
+  // secrets were decrypted above. The BQ address changes — it is a new format anyway, and no BQ
+  // output has ever existed on mainnet (HFv16 was never activated). The keys file keeps the
+  // stale blobs until it is next rewritten; this regeneration is then simply repeated.
+  if (r && keys.pq_root && (!keys.pq_keys || !keys.pq_dilithium))
+  {
+    const crypto::secret_key root = *keys.pq_root;
+    THROW_WALLET_EXCEPTION_IF(!cryptonote::generate_pq_keys(m_account.get_keys_nonconst(), root),
+        error::wallet_internal_error, "failed to regenerate the BQ keys from the post-quantum root");
+    MWARNING("BQ keys regenerated at ML-KEM-1024 / ML-DSA-87 from the post-quantum root (PQ-4); "
+             "the BQ address of this wallet has changed");
+  }
+
   if (r)
   {
     if (!m_is_background_wallet)
@@ -6429,7 +6448,7 @@ crypto::secret_key wallet2::generate(const std::string& wallet_, const epee::wip
   crypto::secret_key retval = m_account.generate(recovery_param, recover, two_random);
 
   // HIDERING Phase 5 (HFv16): opt-in BQ... address. After the classic Ed25519 keygen,
-  // attach a ML-KEM-768 keypair so m_account.get_keys().m_account_address.is_pq() == true.
+  // attach a ML-KEM-1024 keypair so m_account.get_keys().m_account_address.is_pq() == true.
   // Off by default → existing wallets are unaffected (pq_keys stays boost::none).
   //
   // audit CRIT-4 (decision R2a): the BQ keys hang off an independent root secret, not off
@@ -6443,7 +6462,7 @@ crypto::secret_key wallet2::generate(const std::string& wallet_, const epee::wip
         "restoring a BQ... wallet needs its post-quantum seed as well as the 25-word seed");
     const crypto::secret_key pq_root = pq_root_param ? *pq_root_param : cryptonote::generate_pq_root_secret();
     THROW_WALLET_EXCEPTION_IF(!cryptonote::generate_pq_keys(m_account.get_keys_nonconst(), pq_root),
-        error::wallet_internal_error, "ML-KEM-768 BQ... key generation failed");
+        error::wallet_internal_error, "ML-KEM-1024 BQ... key generation failed");
     LOG_PRINT_L0("Generated a post-quantum BQ... address: " << cryptonote::get_pq_address_str(m_account.get_keys(), m_nettype));
   }
 
@@ -8450,7 +8469,7 @@ std::string wallet2::dump_tx_to_str(const std::vector<pending_tx> &ptx_vector) c
   catch (...) { txs.pq_hf_version = 0; }
 
   // HIDERING Phase 5 (HFv16): build the post-quantum side table (see unsigned_tx_set::pq_data).
-  // Every entry here is PUBLIC material — ML-KEM-768 ciphertexts and recipients' encapsulation
+  // Every entry here is PUBLIC material — ML-KEM-1024 ciphertexts and recipients' encapsulation
   // keys. pq_ss is deliberately never written: the offline signer decapsulates the ciphertext
   // with its own key instead, so the file cannot authorise a BQ spend on its own.
   // For a classic transfer every entry stays empty, has_pq_data() is false, and the set
@@ -8468,7 +8487,7 @@ std::string wallet2::dump_tx_to_str(const std::vector<pending_tx> &ptx_vector) c
       // A BQ source with no ciphertext cannot be reconstructed offline; refuse to export a
       // set that would be silently unsignable rather than ship a half-described spend.
       THROW_WALLET_EXCEPTION_IF(!sd.sources[i].pq_ct || !sd.sources[i].pq_subaddr, error::wallet_internal_error,
-          "BQ source has no ML-KEM-768 ciphertext or subaddress index to export for cold signing");
+          "BQ source has no ML-KEM-1024 ciphertext or subaddress index to export for cold signing");
       pq_source_ct e;
       e.index = (uint32_t)i;
       e.ct = *sd.sources[i].pq_ct;
@@ -8486,14 +8505,14 @@ std::string wallet2::dump_tx_to_str(const std::vector<pending_tx> &ptx_vector) c
           continue;
         pq_dest_kem_pk e;
         e.index = (uint32_t)i;
-        e.kem_pk.assign((const char*)dsts[i].addr.pq_kyber_pk->data(), crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+        e.kem_pk.assign((const char*)dsts[i].addr.pq_kyber_pk->data(), crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
         out.push_back(e);
       }
     };
     collect(sd.splitted_dsts, pd.dest_kem_pks);
     collect(sd.dests, pd.orig_dest_kem_pks);
     if (sd.change_dts.addr.is_pq())
-      pd.change_kem_pk.assign((const char*)sd.change_dts.addr.pq_kyber_pk->data(), crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+      pd.change_kem_pk.assign((const char*)sd.change_dts.addr.pq_kyber_pk->data(), crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
   }
   // save as binary
   std::ostringstream oss;
@@ -8555,12 +8574,18 @@ bool wallet2::parse_unsigned_tx_from_str(const std::string &unsigned_tx_st, unsi
       LOG_PRINT_L0("Not loading deprecated format");
       return false;
   }
-  // HIDERING Phase 5 (HFv16): \005 is a classic set, \006 one carrying the post-quantum side
-  // table (unsigned_tx_set v4). Both decode identically here — the struct's own version varint
+  // HIDERING Phase 5 (HFv16): \005 is a classic set, \007 one carrying the post-quantum side
+  // table (unsigned_tx_set v5; \006 / v4 was the retired level-3 format). Both decode identically here — the struct's own version varint
   // decides whether pq_data is present. The separate file byte exists so that a wallet built
   // before v4 REJECTS a BQ set outright instead of ignoring the trailing pq_data and signing
   // the spend as a classic ring spend.
-  else if (version == '\005' || version == '\006')
+  else if (version == '\006')
+  {
+      LOG_PRINT_L0("Not loading a post-quantum unsigned tx made before PQ-4 (ML-KEM-768 / ML-DSA-65): "
+                   "re-export it with this build");
+      return false;
+  }
+  else if (version == '\005' || version == '\007')
   {
     try { s = decrypt_with_view_secret_key(s); }
     catch(const std::exception &e) { LOG_PRINT_L0("Failed to decrypt unsigned tx: " << e.what()); return false; }
@@ -8608,12 +8633,12 @@ void wallet2::restore_pq_construction_data(unsigned_tx_set &exported_txs) const
 {
   // HIDERING Phase 5 (HFv16). Cold-signing side of the pq_data side table.
   //
-  // Inputs: decapsulate the transmitted ML-KEM-768 ciphertext with THIS wallet's own
+  // Inputs: decapsulate the transmitted ML-KEM-1024 ciphertext with THIS wallet's own
   // decapsulation key to recompute the shared secret, then flag the source is_pq so
   // construct_tx spends it transparently as a txin_to_key_pq. The secret is produced here and
   // stays here; the transfer file only ever held the ciphertext.
   //
-  // Outputs: put the recipients' ML-KEM-768 encapsulation keys back onto the destination
+  // Outputs: put the recipients' ML-KEM-1024 encapsulation keys back onto the destination
   // addresses, which the binary address serialiser dropped. construct_tx derives is_pq from
   // addr.is_pq(), so restoring the key is all that a BQ destination needs.
   if (exported_txs.pq_data.empty())
@@ -8631,10 +8656,10 @@ void wallet2::restore_pq_construction_data(unsigned_tx_set &exported_txs) const
     {
       THROW_WALLET_EXCEPTION_IF(e.index >= dsts.size(), error::wallet_internal_error,
           "post-quantum destination index out of range");
-      THROW_WALLET_EXCEPTION_IF(e.kem_pk.size() != crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES,
+      THROW_WALLET_EXCEPTION_IF(e.kem_pk.size() != crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES,
           error::wallet_internal_error, "post-quantum destination key has the wrong size");
-      std::array<uint8_t, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES> kem_pk;
-      memcpy(kem_pk.data(), e.kem_pk.data(), crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+      std::array<uint8_t, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES> kem_pk;
+      memcpy(kem_pk.data(), e.kem_pk.data(), crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
       dsts[e.index].addr.pq_kyber_pk = kem_pk;
       dsts[e.index].is_pq = true;
     }
@@ -8649,7 +8674,7 @@ void wallet2::restore_pq_construction_data(unsigned_tx_set &exported_txs) const
     {
       // Only a wallet that owns the BQ decapsulation key can sign this set at all.
       THROW_WALLET_EXCEPTION_IF(!keys.pq_keys, error::wallet_internal_error,
-          "this transaction spends BQ... outputs but this wallet has no ML-KEM-768 key");
+          "this transaction spends BQ... outputs but this wallet has no ML-KEM-1024 key");
     }
     for (const pq_source_ct &e : pd.source_cts)
     {
@@ -8690,7 +8715,7 @@ void wallet2::restore_pq_construction_data(unsigned_tx_set &exported_txs) const
       const bool ok = confirm_pq_output(out_key, derivation, additional_derivations, src.real_output_in_tx_index,
                                         cs_field, claimed, boost::none, hwdev, r, ss, false /*require_binding*/);
       THROW_WALLET_EXCEPTION_IF(!ok, error::wallet_internal_error,
-          "the ML-KEM-768 ciphertext of a BQ source does not decapsulate to an output of the named subaddress");
+          "the ML-KEM-1024 ciphertext of a BQ source does not decapsulate to an output of the named subaddress");
       src.is_pq = true;
       src.pq_ss = ss;
       src.pq_ct = e.ct;
@@ -8703,10 +8728,10 @@ void wallet2::restore_pq_construction_data(unsigned_tx_set &exported_txs) const
 
     if (!pd.change_kem_pk.empty())
     {
-      THROW_WALLET_EXCEPTION_IF(pd.change_kem_pk.size() != crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES,
+      THROW_WALLET_EXCEPTION_IF(pd.change_kem_pk.size() != crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES,
           error::wallet_internal_error, "post-quantum change key has the wrong size");
-      std::array<uint8_t, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES> kem_pk;
-      memcpy(kem_pk.data(), pd.change_kem_pk.data(), crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+      std::array<uint8_t, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES> kem_pk;
+      memcpy(kem_pk.data(), pd.change_kem_pk.data(), crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
       sd.change_dts.addr.pq_kyber_pk = kem_pk;
       sd.change_dts.is_pq = true;
     }
@@ -8724,7 +8749,7 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
   // carry inside tx_source_entry / tx_destination_entry (see unsigned_tx_set::pq_data).
   //
   // This is the offline half of the cold-signing split: the file gave us PUBLIC data only —
-  // ML-KEM-768 ciphertexts and recipients' encapsulation keys — and the shared secret that
+  // ML-KEM-1024 ciphertexts and recipients' encapsulation keys — and the shared secret that
   // actually authorises the spend is derived HERE, on the cold machine, from our own pq_keys.
   // It never existed in the file and never touched the hot machine's export.
   //
@@ -8748,7 +8773,7 @@ bool wallet2::sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pendin
     // we cannot query the hard-fork version live. Use the version threaded into the exported
     // unsigned-tx set at export time (exported_txs.pq_hf_version), instead of silently
     // defaulting to 0. On the live chain this is 0 (PQ inert); at HFv16 it carries 16 so the
-    // offline signer emits the required ML-DSA-65 signature / BQ fields.
+    // offline signer emits the required ML-DSA-87 signature / BQ fields.
     bool r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sd.sources, sd.splitted_dsts, sd.change_dts.addr, sd.extra, ptx.tx, tx_key, additional_tx_keys, sd.use_rct, rct_config, sd.use_view_tags, exported_txs.pq_hf_version);
     THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sd.sources, sd.splitted_dsts, m_nettype);
     // we don't test tx size, because we don't know the current limit, due to not having a blockchain,
@@ -10753,7 +10778,7 @@ void wallet2::transfer_selected(const std::vector<cryptonote::tx_destination_ent
   std::vector<crypto::secret_key> additional_tx_keys;
   LOG_PRINT_L2("constructing tx");
   // HIDERING Phase 5 (caveat 2 resolved): pass the real hard-fork version so the
-  // BQ.../ML-DSA-65 paths activate exactly at HFv16. get_pq_hf_version() returns 0
+  // BQ.../ML-DSA-87 paths activate exactly at HFv16. get_pq_hf_version() returns 0
   // on the live chain (hf 15), keeping all post-quantum logic inert pre-fork.
   const uint8_t pq_hf = get_pq_hf_version();
   bool r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sources, splitted_dsts, change_dts.addr, extra, tx, tx_key, additional_tx_keys, false, {}, use_view_tags, pq_hf);
@@ -10965,9 +10990,9 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
     src.real_output = it_to_replace - src.outputs.begin();
     src.real_output_in_tx_index = td.m_internal_output_index;
     src.mask = td.m_mask;
-    // HIDERING Phase 5 (HFv16, A3): if this source is a BQ... output (recover the ML-KEM-768
+    // HIDERING Phase 5 (HFv16, A3): if this source is a BQ... output (recover the ML-KEM-1024
     // shared secret that encapsulated to it), flag it so construct_tx spends it TRANSPARENTLY as
-    // a txin_to_key_pq, re-deriving the per-output ML-DSA-65 key from (ss, real_output_in_tx_index).
+    // a txin_to_key_pq, re-deriving the per-output ML-DSA-87 key from (ss, real_output_in_tx_index).
     // recover_pq_spend_secret returns false for a classic output / non-BQ wallet → is_pq stays
     // false and the source is spent as a normal ring input, so the live chain is untouched.
     {
@@ -11109,7 +11134,7 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
   else {
     // make a normal tx
     // HIDERING Phase 5 (caveat 2 resolved): pass the real hard-fork version so the
-    // BQ.../ML-DSA-65 paths activate exactly at HFv16. get_pq_hf_version() returns 0
+    // BQ.../ML-DSA-87 paths activate exactly at HFv16. get_pq_hf_version() returns 0
     // on the live chain (hf 15), keeping all post-quantum logic inert pre-fork.
     const uint8_t pq_hf = get_pq_hf_version();
     bool r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sources, splitted_dsts, change_dts.addr, extra, tx, tx_key, additional_tx_keys, true, rct_config, use_view_tags, pq_hf);
@@ -12137,7 +12162,7 @@ bool wallet2::sanity_check(const std::vector<wallet2::pending_tx> &ptx_vector, c
   for (size_t i = 0; i < dsts.size(); ++i)
   {
     const cryptonote::tx_destination_entry& d = dsts[i];
-    // HIDERING Phase 5 (HFv16): a BQ... output's one-time key is tweaked by the ML-KEM-768 KEM
+    // HIDERING Phase 5 (HFv16): a BQ... output's one-time key is tweaked by the ML-KEM-1024 KEM
     // (P' = P + t*G), so the classic tx-proof this sanity check relies on (get_tx_proof /
     // check_tx_proof, which derive the UN-tweaked key) would compute 0 received and falsely fail.
     // The BQ recipient verifies receipt via its own ML-KEM scan, and the consensus validator
@@ -12637,7 +12662,7 @@ uint8_t wallet2::get_pq_hf_version()
 {
   // HIDERING Phase 5: only report HF_VERSION_PQ once the daemon says HFv16 rules apply.
   // On the live chain (hf 15) use_fork_rules(HF_VERSION_PQ) is false → returns 0 → the
-  // BQ.../ML-DSA-65 construction paths stay inert. Offline → 0 (no daemon to ask).
+  // BQ.../ML-DSA-87 construction paths stay inert. Offline → 0 (no daemon to ask).
   if (m_offline)
     return 0;
   return use_fork_rules(HF_VERSION_PQ, 0) ? HF_VERSION_PQ : 0;

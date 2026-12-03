@@ -5,7 +5,7 @@
 // Standalone (built like pqc_test.cpp / pq_keygen_test.cpp).
 //
 // THE BUG THIS CATCHES. pqc_keygen_from_seed has to drive liboqs' randombytes
-// hook, because liboqs offers no derandomised keygen for ML-DSA-65. The original
+// hook, because liboqs offers no derandomised keygen for ML-DSA-87. The original
 // implementation installed the deterministic stream on that hook — which is
 // PROCESS-GLOBAL — and guarded it with a mutex that only serialised
 // keygen_from_seed against itself. Any other thread inside liboqs during that
@@ -38,7 +38,7 @@ using namespace crypto::pqc;
 namespace
 {
   // How long the deterministic threads hammer keygen_from_seed. Each iteration is
-  // one full ML-DSA-65 + ML-KEM-768 keygen (~sub-millisecond), and the racy window
+  // one full ML-DSA-87 + ML-KEM-1024 keygen (~sub-millisecond), and the racy window
   // is the whole OQS_SIG_keypair call, so a few hundred rounds against four
   // competing threads makes an interleaving essentially certain.
   constexpr int DET_ITERATIONS = 250;
@@ -49,7 +49,7 @@ namespace
   {
     // The ML-DSA half is the one derived through the randombytes hook, so it is
     // the half that shows the corruption.
-    return std::string(reinterpret_cast<const char *>(pk.dilithium3_pk), 32);
+    return std::string(reinterpret_cast<const char *>(pk.dilithium_pk), 32);
   }
 
   void fill_seed(uint8_t *seed, size_t len, uint8_t tag)
@@ -88,9 +88,9 @@ static bool test_det_rng_is_thread_isolated()
       {
         pq_public_key pk; pq_secret_key sk;
         if (!pqc_keygen_from_seed(seeds[t], sizeof(seeds[t]), pk, sk)) { ++keygen_failures; continue; }
-        if (memcmp(pk.dilithium3_pk, ref_pk[t].dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES) != 0
-            || memcmp(sk.dilithium3_sk, ref_sk[t].dilithium3_sk, ML_DSA_65_SECRET_KEY_BYTES) != 0
-            || memcmp(pk.kyber768_pk, ref_pk[t].kyber768_pk, ML_KEM_768_PUBLIC_KEY_BYTES) != 0)
+        if (memcmp(pk.dilithium_pk, ref_pk[t].dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES) != 0
+            || memcmp(sk.dilithium_sk, ref_sk[t].dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES) != 0
+            || memcmp(pk.kyber_pk, ref_pk[t].kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES) != 0)
           ++det_mismatches;
       }
     });
@@ -114,7 +114,7 @@ static bool test_det_rng_is_thread_isolated()
 
         // A fresh keypair must never reproduce a seed-derived one.
         for (int r = 0; r < DET_THREADS; ++r)
-          if (memcmp(pk.dilithium3_pk, ref_pk[r].dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES) == 0)
+          if (memcmp(pk.dilithium_pk, ref_pk[r].dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES) == 0)
             ++rand_matched_reference;
 
         const std::string fp = pk_fingerprint(pk);
@@ -176,10 +176,10 @@ static bool test_stream_unbound_after_return()
   if (!pqc_keygen(a, sa) || !pqc_keygen(b, sb))
   { printf("FAIL: pqc_keygen failed (test setup)\n"); return false; }
 
-  if (memcmp(a.dilithium3_pk, b.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES) == 0)
+  if (memcmp(a.dilithium_pk, b.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES) == 0)
   { printf("FAIL: two consecutive random keygens produced the same key — the deterministic\n"
            "      stream stayed bound after pqc_keygen_from_seed returned\n"); return false; }
-  if (memcmp(a.dilithium3_pk, pk0.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES) == 0)
+  if (memcmp(a.dilithium_pk, pk0.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES) == 0)
   { printf("FAIL: a random keygen reproduced the seed-derived key\n"); return false; }
 
   printf("PASS: the deterministic stream is unbound as soon as the derivation returns\n");

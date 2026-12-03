@@ -186,10 +186,10 @@ namespace
   const command_line::arg_descriptor<std::string> arg_restore_date = {"restore-date", sw::tr("Restore from estimated blockchain height on specified date"), ""};
   const command_line::arg_descriptor<bool> arg_do_not_relay = {"do-not-relay", sw::tr("The newly created transaction will not be relayed to the HIDERING network"), false};
   const command_line::arg_descriptor<bool> arg_create_address_file = {"create-address-file", sw::tr("Create an address file for new wallets"), false};
-  // HIDERING Phase 5 (HFv16): create a post-quantum BQ... wallet (ML-KEM-768 + ML-DSA-65 keys
+  // HIDERING Phase 5 (HFv16): create a post-quantum BQ... wallet (ML-KEM-1024 + ML-DSA-87 keys
   // derived deterministically from the spend key). Such a wallet additionally exposes a BQ...
   // address and can receive/spend transparent post-quantum (BQ) outputs once HFv16 is active.
-  const command_line::arg_descriptor<bool> arg_bq_wallet = {"bq-wallet", sw::tr("Create a post-quantum BQ... wallet (ML-KEM-768 + ML-DSA-65), in addition to the classic B... address"), false};
+  const command_line::arg_descriptor<bool> arg_bq_wallet = {"bq-wallet", sw::tr("Create a post-quantum BQ... wallet (ML-KEM-1024 + ML-DSA-87), in addition to the classic B... address"), false};
   // HIDERING Phase 5 (audit CRIT-4 / decision R2a): a BQ wallet has a SECOND, independent
   // 25-word seed backing its post-quantum root. Restoring one needs both seeds.
   const command_line::arg_descriptor<std::string> arg_bq_seed = {"bq-seed", sw::tr("Specify the post-quantum (BQ) seed when restoring a BQ... wallet, alongside --electrum-seed"), ""};
@@ -9475,7 +9475,7 @@ bool simple_wallet::print_address(const std::vector<std::string> &args/* = std::
   }
   else if ((local_args.size() == 1 || local_args.size() == 2) && local_args[0] == "bq")
   {
-    // HIDERING Phase 5 (HFv16): print the post-quantum BQ... address (ML-KEM-768), or — decision
+    // HIDERING Phase 5 (HFv16): print the post-quantum BQ... address (ML-KEM-1024), or — decision
     // 4, design 2b — the BQ form of a subaddress of the current account, which has its own
     // ML-KEM key so that two payers given two BQ subaddresses cannot link them.
     if (!m_wallet->get_account().get_keys().m_account_address.is_pq())

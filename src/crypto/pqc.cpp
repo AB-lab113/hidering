@@ -3,8 +3,8 @@
 // Phase 5 — Post-Quantum Cryptography operations (liboqs implementation).
 //
 // Thin, allocation-light wrappers over the Open Quantum Safe primitives:
-//   * ML-DSA-65 (OQS_SIG_alg_ml_dsa_65) — signatures
-//   * ML-KEM-768   (OQS_KEM_alg_ml_kem_768)   — key encapsulation
+//   * ML-DSA-87 (OQS_SIG_alg_ml_dsa_87) — signatures
+//   * ML-KEM-1024   (OQS_KEM_alg_ml_kem_1024)   — key encapsulation
 //
 // Each call constructs and frees its OQS_SIG / OQS_KEM handle; these are cheap
 // (no per-call key material) and keep the wrappers stateless and thread-safe.
@@ -25,7 +25,7 @@ namespace
 {
   // --- OQS entropy dispatch (deterministic keygen vs. real randomness) --------
   //
-  // liboqs exposes no derandomised keygen for ML-DSA-65 — still true in 0.16.0,
+  // liboqs exposes no derandomised keygen for ML-DSA-87 — still true in 0.16.0,
   // whose OQS_SIG struct carries only `keypair` — so OQS_SIG_keypair pulls its
   // 32-byte seed through liboqs' PROCESS-GLOBAL `randombytes` hook. Deriving a BQ
   // account deterministically from the wallet spend key (M-4) therefore has to
@@ -128,16 +128,16 @@ namespace pqc
   {
     ensure_oqs_rng_installed();
     bool ok = false;
-    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_65);
-    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_768);
+    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_87);
+    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_1024);
     if (sig != nullptr && kem != nullptr
-        && sig->length_public_key == ML_DSA_65_PUBLIC_KEY_BYTES
-        && sig->length_secret_key == ML_DSA_65_SECRET_KEY_BYTES
-        && kem->length_public_key == ML_KEM_768_PUBLIC_KEY_BYTES
-        && kem->length_secret_key == ML_KEM_768_SECRET_KEY_BYTES)
+        && sig->length_public_key == ML_DSA_87_PUBLIC_KEY_BYTES
+        && sig->length_secret_key == ML_DSA_87_SECRET_KEY_BYTES
+        && kem->length_public_key == ML_KEM_1024_PUBLIC_KEY_BYTES
+        && kem->length_secret_key == ML_KEM_1024_SECRET_KEY_BYTES)
     {
-      ok = OQS_SIG_keypair(sig, pk.dilithium3_pk, sk.dilithium3_sk) == OQS_SUCCESS
-        && OQS_KEM_keypair(kem, pk.kyber768_pk, sk.kyber768_sk) == OQS_SUCCESS;
+      ok = OQS_SIG_keypair(sig, pk.dilithium_pk, sk.dilithium_sk) == OQS_SUCCESS
+        && OQS_KEM_keypair(kem, pk.kyber_pk, sk.kyber_sk) == OQS_SUCCESS;
     }
     if (sig != nullptr) OQS_SIG_free(sig);
     if (kem != nullptr) OQS_KEM_free(kem);
@@ -153,26 +153,26 @@ namespace pqc
     ensure_oqs_rng_installed();
 
     // Domain-separated sub-seeds derived from the master seed (the wallet spend key).
-    uint8_t kem_seed[ML_KEM_768_KEYPAIR_SEED_BYTES];
-    uint8_t dsa_seed[ML_DSA_65_KEYGEN_SEED_BYTES];
+    uint8_t kem_seed[ML_KEM_1024_KEYPAIR_SEED_BYTES];
+    uint8_t dsa_seed[ML_DSA_87_KEYGEN_SEED_BYTES];
     derive_subseed("HRG_PQ_KEM_v1", seed, seed_len, kem_seed, sizeof(kem_seed));
     derive_subseed("HRG_PQ_DSA_v1", seed, seed_len, dsa_seed, sizeof(dsa_seed));
 
     bool ok = false;
-    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_65);
-    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_768);
+    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_87);
+    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_1024);
     if (sig != nullptr && kem != nullptr
-        && sig->length_public_key == ML_DSA_65_PUBLIC_KEY_BYTES
-        && sig->length_secret_key == ML_DSA_65_SECRET_KEY_BYTES
-        && kem->length_public_key == ML_KEM_768_PUBLIC_KEY_BYTES
-        && kem->length_secret_key == ML_KEM_768_SECRET_KEY_BYTES
-        && kem->length_keypair_seed == ML_KEM_768_KEYPAIR_SEED_BYTES
+        && sig->length_public_key == ML_DSA_87_PUBLIC_KEY_BYTES
+        && sig->length_secret_key == ML_DSA_87_SECRET_KEY_BYTES
+        && kem->length_public_key == ML_KEM_1024_PUBLIC_KEY_BYTES
+        && kem->length_secret_key == ML_KEM_1024_SECRET_KEY_BYTES
+        && kem->length_keypair_seed == ML_KEM_1024_KEYPAIR_SEED_BYTES
         && kem->keypair_derand != nullptr)
     {
-      // ML-KEM-768: clean derandomised keygen straight from the 64-byte sub-seed.
-      bool kem_ok = OQS_KEM_keypair_derand(kem, pk.kyber768_pk, sk.kyber768_sk, kem_seed) == OQS_SUCCESS;
+      // ML-KEM-1024: clean derandomised keygen straight from the 64-byte sub-seed.
+      bool kem_ok = OQS_KEM_keypair_derand(kem, pk.kyber_pk, sk.kyber_sk, kem_seed) == OQS_SUCCESS;
 
-      // ML-DSA-65: no derandomised keygen API → drive OQS_SIG_keypair with a
+      // ML-DSA-87: no derandomised keygen API → drive OQS_SIG_keypair with a
       // deterministic SHAKE256 RNG. The stream is bound to THIS THREAD ONLY
       // (audit MOYEN-4): concurrent OQS users on other threads keep drawing real
       // entropy, and nothing they do can consume bytes out of this stream.
@@ -187,7 +187,7 @@ namespace pqc
           // Unbind before releasing the context, so no later OQS_randombytes on
           // this thread can dereference a freed stream.
           scoped_det_rng bind(&stream);
-          sig_ok = OQS_SIG_keypair(sig, pk.dilithium3_pk, sk.dilithium3_sk) == OQS_SUCCESS;
+          sig_ok = OQS_SIG_keypair(sig, pk.dilithium_pk, sk.dilithium_sk) == OQS_SUCCESS;
         }
         OQS_SHA3_shake256_inc_ctx_release(&stream);
       }
@@ -208,11 +208,11 @@ namespace pqc
     ensure_oqs_rng_installed(); // ML-DSA signing is hedged → it reads randombytes
     bool ok = false;
     sig_len = 0;
-    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_65);
-    if (sig != nullptr && sig->length_signature == ML_DSA_65_SIGNATURE_BYTES)
+    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_87);
+    if (sig != nullptr && sig->length_signature == ML_DSA_87_SIGNATURE_BYTES)
     {
       size_t produced = 0;
-      if (OQS_SIG_sign(sig, sig_out.sig, &produced, msg, msg_len, sk.dilithium3_sk) == OQS_SUCCESS)
+      if (OQS_SIG_sign(sig, sig_out.sig, &produced, msg, msg_len, sk.dilithium_sk) == OQS_SUCCESS)
       {
         sig_len = produced;
         ok = true;
@@ -226,16 +226,16 @@ namespace pqc
                   const pq_signature &sig_in, size_t sig_len)
   {
     bool ok = false;
-    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_65);
+    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_87);
     // audit M-5: validate the runtime liboqs sizes and the caller-supplied signature
     // length before verifying, so a mismatched/truncated length can never reach
     // OQS_SIG_verify with an inconsistent buffer view.
     if (sig != nullptr
-        && sig->length_signature == ML_DSA_65_SIGNATURE_BYTES
-        && sig->length_public_key == ML_DSA_65_PUBLIC_KEY_BYTES
-        && sig_len == ML_DSA_65_SIGNATURE_BYTES)
+        && sig->length_signature == ML_DSA_87_SIGNATURE_BYTES
+        && sig->length_public_key == ML_DSA_87_PUBLIC_KEY_BYTES
+        && sig_len == ML_DSA_87_SIGNATURE_BYTES)
     {
-      ok = OQS_SIG_verify(sig, msg, msg_len, sig_in.sig, sig_len, pk.dilithium3_pk) == OQS_SUCCESS;
+      ok = OQS_SIG_verify(sig, msg, msg_len, sig_in.sig, sig_len, pk.dilithium_pk) == OQS_SUCCESS;
     }
     if (sig != nullptr) OQS_SIG_free(sig);
     return ok;
@@ -246,12 +246,12 @@ namespace pqc
   {
     ensure_oqs_rng_installed();
     bool ok = false;
-    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_768);
+    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_1024);
     if (kem != nullptr
-        && kem->length_ciphertext == ML_KEM_768_CIPHERTEXT_BYTES
-        && kem->length_shared_secret == ML_KEM_768_SHARED_SECRET_BYTES)
+        && kem->length_ciphertext == ML_KEM_1024_CIPHERTEXT_BYTES
+        && kem->length_shared_secret == ML_KEM_1024_SHARED_SECRET_BYTES)
     {
-      ok = OQS_KEM_encaps(kem, ct.ct, ss.ss, pk.kyber768_pk) == OQS_SUCCESS;
+      ok = OQS_KEM_encaps(kem, ct.ct, ss.ss, pk.kyber_pk) == OQS_SUCCESS;
     }
     if (kem != nullptr) OQS_KEM_free(kem);
     return ok;
@@ -261,10 +261,10 @@ namespace pqc
                       kyber_shared_secret &ss)
   {
     bool ok = false;
-    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_768);
-    if (kem != nullptr && kem->length_shared_secret == ML_KEM_768_SHARED_SECRET_BYTES)
+    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_1024);
+    if (kem != nullptr && kem->length_shared_secret == ML_KEM_1024_SHARED_SECRET_BYTES)
     {
-      ok = OQS_KEM_decaps(kem, ss.ss, ct.ct, sk.kyber768_sk) == OQS_SUCCESS;
+      ok = OQS_KEM_decaps(kem, ss.ss, ct.ct, sk.kyber_sk) == OQS_SUCCESS;
     }
     if (kem != nullptr) OQS_KEM_free(kem);
     return ok;
@@ -277,22 +277,22 @@ namespace pqc
   {
     ensure_oqs_rng_installed(); // hedged ML-DSA signing reads randombytes
     if (tx_prefix_hash == nullptr || sk == nullptr || pk == nullptr
-        || sk_len != ML_DSA_65_SECRET_KEY_BYTES
-        || pk_len != ML_DSA_65_PUBLIC_KEY_BYTES)
+        || sk_len != ML_DSA_87_SECRET_KEY_BYTES
+        || pk_len != ML_DSA_87_PUBLIC_KEY_BYTES)
       return false;
 
     bool ok = false;
-    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_65);
+    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_87);
     if (sig != nullptr
-        && sig->length_signature == ML_DSA_65_SIGNATURE_BYTES
-        && sig->length_secret_key == ML_DSA_65_SECRET_KEY_BYTES
-        && sig->length_public_key == ML_DSA_65_PUBLIC_KEY_BYTES)
+        && sig->length_signature == ML_DSA_87_SIGNATURE_BYTES
+        && sig->length_secret_key == ML_DSA_87_SECRET_KEY_BYTES
+        && sig->length_public_key == ML_DSA_87_PUBLIC_KEY_BYTES)
     {
       size_t produced = 0;
       if (OQS_SIG_sign(sig, out_sig.sig, &produced, tx_prefix_hash, hash_len, sk) == OQS_SUCCESS
-          && produced == ML_DSA_65_SIGNATURE_BYTES)
+          && produced == ML_DSA_87_SIGNATURE_BYTES)
       {
-        std::memcpy(out_sig.pk, pk, ML_DSA_65_PUBLIC_KEY_BYTES);
+        std::memcpy(out_sig.pk, pk, ML_DSA_87_PUBLIC_KEY_BYTES);
         ok = true;
       }
     }
@@ -307,15 +307,15 @@ namespace pqc
       return false;
 
     bool ok = false;
-    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_65);
+    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_87);
     // audit M-5: confirm the runtime liboqs signature/public-key sizes match the
     // compile-time constants before verifying the fixed-length blob.
     if (sig != nullptr
-        && sig->length_signature == ML_DSA_65_SIGNATURE_BYTES
-        && sig->length_public_key == ML_DSA_65_PUBLIC_KEY_BYTES)
+        && sig->length_signature == ML_DSA_87_SIGNATURE_BYTES
+        && sig->length_public_key == ML_DSA_87_PUBLIC_KEY_BYTES)
     {
       ok = OQS_SIG_verify(sig, tx_prefix_hash, hash_len,
-                          sig_in.sig, ML_DSA_65_SIGNATURE_BYTES, sig_in.pk) == OQS_SUCCESS;
+                          sig_in.sig, ML_DSA_87_SIGNATURE_BYTES, sig_in.pk) == OQS_SUCCESS;
     }
     if (sig != nullptr) OQS_SIG_free(sig);
     return ok;
@@ -324,17 +324,17 @@ namespace pqc
   bool pqc_stealth_encaps(const uint8_t *recipient_kyber_pk, size_t pk_len,
                           kyber_ciphertext &ct, kyber_shared_secret &ss)
   {
-    if (recipient_kyber_pk == nullptr || pk_len != ML_KEM_768_PUBLIC_KEY_BYTES)
+    if (recipient_kyber_pk == nullptr || pk_len != ML_KEM_1024_PUBLIC_KEY_BYTES)
       return false;
 
     ensure_oqs_rng_installed();
 
     bool ok = false;
-    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_768);
+    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_1024);
     if (kem != nullptr
-        && kem->length_public_key == ML_KEM_768_PUBLIC_KEY_BYTES
-        && kem->length_ciphertext == ML_KEM_768_CIPHERTEXT_BYTES
-        && kem->length_shared_secret == ML_KEM_768_SHARED_SECRET_BYTES)
+        && kem->length_public_key == ML_KEM_1024_PUBLIC_KEY_BYTES
+        && kem->length_ciphertext == ML_KEM_1024_CIPHERTEXT_BYTES
+        && kem->length_shared_secret == ML_KEM_1024_SHARED_SECRET_BYTES)
     {
       ok = OQS_KEM_encaps(kem, ct.ct, ss.ss, recipient_kyber_pk) == OQS_SUCCESS;
     }
@@ -346,10 +346,10 @@ namespace pqc
                           kyber_shared_secret &ss)
   {
     bool ok = false;
-    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_768);
+    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_1024);
     if (kem != nullptr
-        && kem->length_secret_key == ML_KEM_768_SECRET_KEY_BYTES
-        && kem->length_shared_secret == ML_KEM_768_SHARED_SECRET_BYTES)
+        && kem->length_secret_key == ML_KEM_1024_SECRET_KEY_BYTES
+        && kem->length_shared_secret == ML_KEM_1024_SHARED_SECRET_BYTES)
     {
       ok = OQS_KEM_decaps(kem, ss.ss, ct.ct, keys.kyber_sk) == OQS_SUCCESS;
     }
@@ -376,7 +376,7 @@ namespace pqc
                              pq_public_key &pk, pq_secret_key &sk)
   {
     // sub-seed = "HRG_PQ_OUT_DSA_v1" || ss || index_le8 → fed to the deterministic keygen,
-    // so sender and receiver derive the identical per-output ML-DSA-65 (and ML-KEM-768) pair.
+    // so sender and receiver derive the identical per-output ML-DSA-87 (and ML-KEM-1024) pair.
     static const char domain[] = "HRG_PQ_OUT_DSA_v1";
     std::string seed;
     seed.reserve((sizeof(domain) - 1) + sizeof(ss.ss) + 8);
@@ -455,16 +455,16 @@ namespace pqc
     buf.append(reinterpret_cast<const char*>(root), root_len);
     for (int n = 0; n < 4; ++n) buf.push_back(static_cast<char>((major >> (8 * n)) & 0xff));
     for (int n = 0; n < 4; ++n) buf.push_back(static_cast<char>((minor >> (8 * n)) & 0xff));
-    uint8_t dsa_seed[ML_DSA_65_KEYGEN_SEED_BYTES];
+    uint8_t dsa_seed[ML_DSA_87_KEYGEN_SEED_BYTES];
     derive_subseed("HRG_BQ_SUBADDR_DSA_v1", reinterpret_cast<const uint8_t*>(buf.data()), buf.size(),
                    dsa_seed, sizeof(dsa_seed));
     OQS_MEM_cleanse(&buf[0], buf.size());
 
     bool ok = false;
-    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_65);
+    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_ml_dsa_87);
     if (sig != nullptr
-        && sig->length_public_key == ML_DSA_65_PUBLIC_KEY_BYTES
-        && sig->length_secret_key == ML_DSA_65_SECRET_KEY_BYTES)
+        && sig->length_public_key == ML_DSA_87_PUBLIC_KEY_BYTES
+        && sig->length_secret_key == ML_DSA_87_SECRET_KEY_BYTES)
     {
       // Same mechanism as pqc_keygen_from_seed: no derandomised SIG keygen in liboqs, so the
       // deterministic SHAKE256 stream is bound to THIS THREAD ONLY (audit MOYEN-4).
@@ -497,17 +497,17 @@ namespace pqc
     buf.append(reinterpret_cast<const char*>(root), root_len);
     for (int n = 0; n < 4; ++n) buf.push_back(static_cast<char>((major >> (8 * n)) & 0xff));
     for (int n = 0; n < 4; ++n) buf.push_back(static_cast<char>((minor >> (8 * n)) & 0xff));
-    uint8_t kem_seed[ML_KEM_768_KEYPAIR_SEED_BYTES];
+    uint8_t kem_seed[ML_KEM_1024_KEYPAIR_SEED_BYTES];
     derive_subseed("HRG_BQ_SUBADDR_KEM_v1", reinterpret_cast<const uint8_t*>(buf.data()), buf.size(),
                    kem_seed, sizeof(kem_seed));
     OQS_MEM_cleanse(&buf[0], buf.size());
 
     bool ok = false;
-    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_768);
+    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_1024);
     if (kem != nullptr
-        && kem->length_public_key == ML_KEM_768_PUBLIC_KEY_BYTES
-        && kem->length_secret_key == ML_KEM_768_SECRET_KEY_BYTES
-        && kem->length_keypair_seed == ML_KEM_768_KEYPAIR_SEED_BYTES
+        && kem->length_public_key == ML_KEM_1024_PUBLIC_KEY_BYTES
+        && kem->length_secret_key == ML_KEM_1024_SECRET_KEY_BYTES
+        && kem->length_keypair_seed == ML_KEM_1024_KEYPAIR_SEED_BYTES
         && kem->keypair_derand != nullptr)
     {
       // Pure function of the seed: no randombytes involved, so none of the MOYEN-4 hook

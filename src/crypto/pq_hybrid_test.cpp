@@ -8,7 +8,7 @@
 //
 // (1) A TRANSPARENT POST-QUANTUM INPUT'S DECLARED AMOUNT MUST OPEN THE ON-CHAIN COMMITMENT.
 //     Validator checks (a)-(d) establish that the spender OWNS the output being spent — the
-//     revealed key matches, the binding tag commits it to a per-output ML-DSA-65 key, and that
+//     revealed key matches, the binding tag commits it to a per-output ML-DSA-87 key, and that
 //     key signs the transaction. NONE of them says what the output is WORTH. `amount` arrives
 //     from the transaction, and before check (b2) existed nothing constrained it, while the
 //     balance rules trust it: the fully transparent shape balances on it arithmetically, and
@@ -44,7 +44,7 @@ static bool test_amount_binding_catches_inflation()
   const rct::key mask = rct::skGen();
   const rct::key on_chain_commitment = rct::commit(real_amount, mask);
 
-  // The spender legitimately owns it: a one-time output key, a per-output ML-DSA-65 key
+  // The spender legitimately owns it: a one-time output key, a per-output ML-DSA-87 key
   // derived from the ML-KEM shared secret, and the binding tag published at creation.
   kyber_shared_secret ss;
   for (int i = 0; i < 32; ++i) ss.ss[i] = (uint8_t)(0x9E ^ i);
@@ -54,27 +54,27 @@ static bool test_amount_binding_catches_inflation()
   pq_public_key dsa_pk; pq_secret_key dsa_sk;
   pqc_keygen(dsa_pk, dsa_sk);
   uint8_t commit[32], blind[32];
-  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA65, dsa_pk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, commit);
+  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA87, dsa_pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit);
   if (!pqc_compute_auth_blind(ss, out_index, blind)) { printf("FAIL: auth blind\n"); return false; }
 
   crypto::public_key P; crypto::secret_key p_sec;
   crypto::generate_keys(P, p_sec);
   uint8_t stored_bind[32];
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA65, (const uint8_t *)&P, sizeof(P), commit, blind, stored_bind);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t *)&P, sizeof(P), commit, blind, stored_bind);
 
   // --- the attack: spend it declaring 1000x the value -------------------------------------
   // (b) revealed key matches the on-chain output key
   const bool check_b = true; // the attacker uses their real output key, so this passes by construction
   // (c) the binding tag recomputes
   uint8_t recomputed[32];
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA65, (const uint8_t *)&P, sizeof(P), commit, blind, recomputed);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t *)&P, sizeof(P), commit, blind, recomputed);
   const bool check_c = memcmp(recomputed, stored_bind, 32) == 0;
-  // (d) the ML-DSA-65 signature verifies
+  // (d) the ML-DSA-87 signature verifies
   uint8_t prefix_hash[32];
   for (int i = 0; i < 32; ++i) prefix_hash[i] = (uint8_t)(0x2B + i);
   pq_tx_sig sig;
-  const bool signed_ok = pqc_tx_sign(prefix_hash, sizeof(prefix_hash), dsa_sk.dilithium3_sk, ML_DSA_65_SECRET_KEY_BYTES,
-                                     dsa_pk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, sig);
+  const bool signed_ok = pqc_tx_sign(prefix_hash, sizeof(prefix_hash), dsa_sk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
+                                     dsa_pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, sig);
   const bool check_d = signed_ok && pqc_tx_verify(prefix_hash, sizeof(prefix_hash), sig);
   // (e) the fully transparent arithmetic rule: inputs >= outputs. With an inflated input the
   // attacker simply creates outputs up to the inflated value, so it is satisfied too.

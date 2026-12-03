@@ -6,7 +6,7 @@
 //
 // WHAT IS BEING PROVEN.
 //
-//  1. Derivation. Each BQ subaddress has its OWN ML-KEM-768 key, derived deterministically: the
+//  1. Derivation. Each BQ subaddress has its OWN ML-KEM-1024 key, derived deterministically: the
 //     same seed restores the same subaddress addresses, two subaddresses never share a key (the
 //     B2 linkability is absent), and (0,0) is exactly the primary BQ address.
 //
@@ -202,9 +202,9 @@ static bool test_derivation_and_format()
   for (const std::string &s : subs)
   {
     address_parse_info info; parse(s, info);
-    kems.insert(std::string((const char *)info.address.pq_kyber_pk->data(), ML_KEM_768_PUBLIC_KEY_BYTES));
+    kems.insert(std::string((const char *)info.address.pq_kyber_pk->data(), ML_KEM_1024_PUBLIC_KEY_BYTES));
   }
-  kems.insert(std::string((const char *)pinfo.address.pq_kyber_pk->data(), ML_KEM_768_PUBLIC_KEY_BYTES));
+  kems.insert(std::string((const char *)pinfo.address.pq_kyber_pk->data(), ML_KEM_1024_PUBLIC_KEY_BYTES));
   if (kems.size() != subs.size() + 1) { printf("FAIL: two BQ subaddresses share an ML-KEM key (linkable)\n"); return false; }
 
   // The marker must render "BQ" whatever the keys: 2000 random payloads.
@@ -213,7 +213,7 @@ static bool test_derivation_and_format()
     account_public_address a;
     a.m_spend_public_key = rct::rct2pk(rct::pkGen());
     a.m_view_public_key = rct::rct2pk(rct::pkGen());
-    std::array<uint8_t, ML_KEM_768_PUBLIC_KEY_BYTES> k;
+    std::array<uint8_t, ML_KEM_1024_PUBLIC_KEY_BYTES> k;
     for (auto &b : k) b = (uint8_t)crypto::rand<uint8_t>();
     a.pq_kyber_pk = k;
     // Spec 2e: a BQ address also carries an authorisation commitment and a version byte, and
@@ -235,7 +235,7 @@ static bool test_derivation_and_format()
 // (3)
 static bool test_tag_is_blinded()
 {
-  std::array<uint8_t, ML_KEM_768_PUBLIC_KEY_BYTES> kem;
+  std::array<uint8_t, ML_KEM_1024_PUBLIC_KEY_BYTES> kem;
   for (auto &b : kem) b = (uint8_t)crypto::rand<uint8_t>();
   crypto::key_derivation d1, d2;
   crypto::generate_key_derivation(rct::rct2pk(rct::pkGen()), rct::rct2sk(rct::skGen()), d1);
@@ -390,7 +390,7 @@ static bool test_extra_budget()
   }
 
   // A transparent BQ spend: the input is a BQ output (its per-output ML-DSA key lives in vin,
-  // not in extra), and the account-level ML-DSA-65 signature is appended to extra.
+  // not in extra), and the account-level ML-DSA-87 signature is appended to extra.
   account_base bqs; bqs.generate();
   if (!generate_pq_keys(bqs.get_keys_nonconst(), generate_pq_root_secret())) { printf("FAIL: BQ sender keygen\n"); return false; }
   size_t max_spend = 0, spend_extra_at_max = 0;
@@ -426,8 +426,8 @@ static bool test_extra_budget()
   }
 
   printf("INFO: MAX_TX_EXTRA_SIZE_PQ = %u; a BQ output costs %u bytes of tx_extra\n"
-         "      (ML-KEM field 1+1+8+1088 = 1098, binding field 1+1+32 = 34)\n",
-         (unsigned)MAX_TX_EXTRA_SIZE_PQ, 1098u + 34u);
+         "      (ML-KEM field 1+1+8+1568 = 1578, binding field 1+1+32 = 34)\n",
+         (unsigned)MAX_TX_EXTRA_SIZE_PQ, 1578u + 34u);
   printf("INFO: B...->BQ payment: at most %zu BQ outputs (tx_extra %zu bytes at the maximum)\n", max_b_to_bq, extra_at_max);
   printf("INFO: transparent BQ spend: at most %zu BQ outputs (tx_extra %zu bytes at the maximum)\n", max_spend, spend_extra_at_max);
   // Spec 2e removed the 5262-byte account-level signature (tx_extra 0x06) that a BQ spend used

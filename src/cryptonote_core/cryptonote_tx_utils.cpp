@@ -52,8 +52,8 @@ using namespace crypto;
 namespace cryptonote
 {
   //---------------------------------------------------------------
-  // HIDERING Phase 5 (HFv16): serialise a BQ... output's ML-KEM-768 ciphertext into tx.extra as
-  // [ TX_EXTRA_TAG_KYBER_CT | output_index:varint | sel_tag:8 | ct:1088 ] through the canonical
+  // HIDERING Phase 5 (HFv16): serialise a BQ... output's ML-KEM-1024 ciphertext into tx.extra as
+  // [ TX_EXTRA_TAG_KYBER_CT | output_index:varint | sel_tag:8 | ct:1568 ] through the canonical
   // tx_extra_kyber_ct variant, so parse_tx_extra round-trips it. Appended after the classic
   // extra fields are sorted and BEFORE the padding, which must stay the last field. Only
   // emitted for BQ... outputs once hf_version >= HF_VERSION_PQ.
@@ -281,7 +281,7 @@ namespace cryptonote
     // HIDERING Phase 5 (HFv16, Option-2-transparent / A3): SPEND side of BQ outputs.
     //
     // A source flagged is_pq is spent as a TRANSPARENT txin_to_key_pq (no ring), with a per-output
-    // ML-DSA-65 signature whose public key matches the on-chain binding tag. Because a transparent
+    // ML-DSA-87 signature whose public key matches the on-chain binding tag. Because a transparent
     // input reveals its amount and carries no Pedersen commitment, such a transaction CANNOT use
     // RingCT money hiding: it is built as a fully transparent version-2 tx (RCTTypeNull, revealed
     // input AND output amounts) whose balance is plain arithmetic (sum(pq inputs) == sum(outputs) +
@@ -433,7 +433,7 @@ namespace cryptonote
 
     uint64_t summary_inputs_money = 0;
     // HIDERING Phase 5 (HFv16, A3): the signing material of each transparent PQ input — the
-    // per-output ML-DSA-65 key and (CRIT-3) the output's one-time Ed25519 secret — filled while
+    // per-output ML-DSA-87 key and (CRIT-3) the output's one-time Ed25519 secret — filled while
     // building the inputs and consumed by the post-prefix-hash signing pass (a signature cannot
     // cover itself, so the signatures are zero until then).
     //
@@ -466,7 +466,7 @@ namespace cryptonote
       // HIDERING Phase 5 (HFv16, A3): a transparent post-quantum source becomes a txin_to_key_pq.
       // It carries no Ed25519 key image (double-spend is tracked by a synthetic key image derived
       // from real_output_key, validator-side). It is authorised by TWO signatures produced after
-      // the prefix hash is known (below): the per-output ML-DSA-65 key re-derived here from
+      // the prefix hash is known (below): the per-output ML-DSA-87 key re-derived here from
       // (pq_ss, real_output_in_tx_index), matching what the sender bound at output creation, and
       // (audit CRIT-3) an Ed25519 signature by the output's one-time secret key.
       //
@@ -477,7 +477,7 @@ namespace cryptonote
       // the UN-tweaked key P = P' - t*G, which it can match — and then x' = x + t.
       if (src_entr.is_pq)
       {
-        CHECK_AND_ASSERT_MES((bool)src_entr.pq_ss, false, "is_pq source carries no ML-KEM-768 shared secret (pq_ss)");
+        CHECK_AND_ASSERT_MES((bool)src_entr.pq_ss, false, "is_pq source carries no ML-KEM-1024 shared secret (pq_ss)");
         const crypto::public_key real_out_key = rct::rct2pk(src_entr.outputs[src_entr.real_output].second.dest);
 
         crypto::secret_key tweak;
@@ -513,7 +513,7 @@ namespace cryptonote
           return false;
         }
 
-        // Spec 2e: authorise with the ML-DSA-65 IDENTITY key of the (sub)address the output was
+        // Spec 2e: authorise with the ML-DSA-87 IDENTITY key of the (sub)address the output was
         // received on — the recipient-held factor. It is derived from the account's PQ root
         // (CRIT-4), so no shared secret can produce it and a quantum sender cannot forge it.
         CHECK_AND_ASSERT_MES((bool)src_entr.pq_subaddr, false,
@@ -521,7 +521,7 @@ namespace cryptonote
         crypto::pqc::pq_dilithium_keys identity;
         if (!generate_pq_identity_keys(sender_account_keys, *src_entr.pq_subaddr, identity))
         {
-          LOG_ERROR("Failed to derive the BQ (sub)address ML-DSA-65 identity key for the spend");
+          LOG_ERROR("Failed to derive the BQ (sub)address ML-DSA-87 identity key for the spend");
           memwipe(&owner_sk, sizeof(owner_sk));
           return false;
         }
@@ -542,14 +542,14 @@ namespace cryptonote
         // the ECDH-derived mask for a BQ output made by a classic RingCT tx, or the identity
         // mask for one made by a transparent BQ spend.
         in_pq.mask = src_entr.mask;
-        in_pq.auth_type = crypto::pqc::PQ_AUTH_TYPE_MLDSA65;
+        in_pq.auth_type = crypto::pqc::PQ_AUTH_TYPE_MLDSA87;
         memcpy(&in_pq.auth_blind, in_auth_blind, sizeof(in_pq.auth_blind));
-        memcpy(in_pq.auth.pk, identity.dilithium_pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES);
-        memset(in_pq.auth.sig, 0, crypto::pqc::ML_DSA_65_SIGNATURE_BYTES); // signed below, once prefix hash is known
+        memcpy(in_pq.auth.pk, identity.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES);
+        memset(in_pq.auth.sig, 0, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES); // signed below, once prefix hash is known
         memset(&in_pq.owner_sig, 0, sizeof(in_pq.owner_sig));               // likewise (CRIT-3)
         // stash the signing material for the post-prefix-hash signing pass, keyed by output key
         crypto::pqc::pq_secret_key identity_sk{};
-        memcpy(identity_sk.dilithium3_sk, identity.dilithium_sk, crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES);
+        memcpy(identity_sk.dilithium_sk, identity.dilithium_sk, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES);
         pq_input_signing_keys.push_back({real_out_key, identity_sk, owner_sk});
         memwipe(&identity_sk, sizeof(identity_sk));
         memwipe(&identity, sizeof(identity));
@@ -665,7 +665,7 @@ namespace cryptonote
       CHECK_AND_ASSERT_MES(destinations.size() == additional_tx_keys.size(), false, "Wrong amount of additional tx keys");
 
     uint64_t summary_outs_money = 0;
-    // HIDERING Phase 5 (HFv16): ML-KEM-768 ciphertexts for BQ... outputs, collected
+    // HIDERING Phase 5 (HFv16): ML-KEM-1024 ciphertexts for BQ... outputs, collected
     // here and appended to tx.extra after the classic fields are sorted (below).
     // Stays empty on the live chain (no destination is flagged is_pq pre-fork).
     std::vector<tx_extra_kyber_ct> kyber_cts;
@@ -677,7 +677,7 @@ namespace cryptonote
     // HIDERING Phase 5 (HFv16, inactive until HF_HEIGHT_PQ): mark each post-quantum
     // BQ... destination from its parsed address. is_pq() is false for every classic
     // B... address, so this is a no-op on the live chain; combined with the HFv16
-    // height gate below, the ML-KEM-768 output path stays doubly inert pre-fork.
+    // height gate below, the ML-KEM-1024 output path stays doubly inert pre-fork.
     for (tx_destination_entry& dst_entr : destinations)
       dst_entr.is_pq = dst_entr.addr.is_pq();
 
@@ -696,7 +696,7 @@ namespace cryptonote
                                            use_view_tags, view_tag);
 
       // HIDERING Phase 5 (HFv16, inactive until HF_HEIGHT_PQ): for a post-quantum
-      // BQ... destination, derive a ML-KEM-768 KEM shared secret and fold it into the
+      // BQ... destination, derive a ML-KEM-1024 KEM shared secret and fold it into the
       // classical one-time output key, so spending requires the ML-KEM decaps key in
       // addition to the Ed25519 secret. The encapsulation ciphertext is stashed in
       // kyber_cts and later written to tx.extra. The Ed25519 ECDH path above is left
@@ -705,17 +705,17 @@ namespace cryptonote
       // and is_pq is never set on the live chain, so this is doubly inert pre-fork.
       if (hf_version >= HF_VERSION_PQ && dst_entr.is_pq)
       {
-        // Phase 5 Step 5: encapsulate against the recipient's REAL ML-KEM-768 public key,
+        // Phase 5 Step 5: encapsulate against the recipient's REAL ML-KEM-1024 public key,
         // now carried by the BQ... destination address (account_public_address::pq_kyber_pk,
         // populated by get_account_address_from_str_pq()). is_pq is only ever set from
         // addr.is_pq(), so the key is guaranteed present here.
         CHECK_AND_ASSERT_MES(dst_entr.addr.pq_kyber_pk, false,
-            "BQ... destination flagged is_pq but carries no ML-KEM-768 public key");
+            "BQ... destination flagged is_pq but carries no ML-KEM-1024 public key");
         crypto::pqc::kyber_ciphertext kct;
         crypto::pqc::kyber_shared_secret kss;
-        if (!crypto::pqc::pqc_stealth_encaps(dst_entr.addr.pq_kyber_pk->data(), crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES, kct, kss))
+        if (!crypto::pqc::pqc_stealth_encaps(dst_entr.addr.pq_kyber_pk->data(), crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES, kct, kss))
         {
-          LOG_ERROR("Failed to build post-quantum (ML-KEM-768) stealth encapsulation");
+          LOG_ERROR("Failed to build post-quantum (ML-KEM-1024) stealth encapsulation");
           return false;
         }
         // Fold the ML-KEM shared secret into the one-time key: P' = P + t*G, with
@@ -761,7 +761,7 @@ namespace cryptonote
         ct_field.output_index = output_index;
         ct_field.ct = kct;
         const bool tag_ok = crypto::pqc::pqc_compute_sel_tag(reinterpret_cast<const uint8_t*>(&sel_derivation), sizeof(sel_derivation),
-            output_index, dst_entr.addr.pq_kyber_pk->data(), crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES, ct_field.sel_tag);
+            output_index, dst_entr.addr.pq_kyber_pk->data(), crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES, ct_field.sel_tag);
         memwipe(&sel_derivation, sizeof(sel_derivation));
         CHECK_AND_ASSERT_MES(tag_ok, false, "Failed to compute the BQ selection tag");
         kyber_cts.push_back(ct_field);
@@ -821,7 +821,7 @@ namespace cryptonote
     if (!sort_tx_extra(tx.extra, tx.extra))
       return false;
 
-    // HIDERING Phase 5 (HFv16, inactive until HF_HEIGHT_PQ): write the ML-KEM-768
+    // HIDERING Phase 5 (HFv16, inactive until HF_HEIGHT_PQ): write the ML-KEM-1024
     // ciphertexts for BQ... outputs AFTER sorting (sort_tx_extra would drop these
     // unknown tags) and BEFORE the padding, which must stay the last field.
     // kyber_cts is empty on the live chain, so this is a no-op there.
@@ -861,7 +861,7 @@ namespace cryptonote
     }
 
     // HIDERING Phase 5 (HFv16, A3): sign every transparent post-quantum input. A txin_to_key_pq is
-    // authorised by an ML-DSA-65 signature AND (audit CRIT-3) an Ed25519 signature by the spent
+    // authorised by an ML-DSA-87 signature AND (audit CRIT-3) an Ed25519 signature by the spent
     // output's one-time secret, both over the tx prefix hash computed with ALL dsa.sig and
     // owner_sig fields zeroed (a signature cannot cover itself) — exactly the message the
     // validator reconstructs (blockchain.cpp: zero every dsa.sig and owner_sig, then hash).
@@ -915,15 +915,15 @@ namespace cryptonote
         CHECK_AND_ASSERT_MES(mat != pq_input_signing_keys.end(), false, "No signing material for a transparent BQ input");
         crypto::pqc::pq_tx_sig in_sig;
         if (!crypto::pqc::pqc_tx_sign(reinterpret_cast<const uint8_t*>(&pq_in_prefix_hash), sizeof(pq_in_prefix_hash),
-                                      mat->dsa_sk.dilithium3_sk, crypto::pqc::ML_DSA_65_SECRET_KEY_BYTES,
-                                      in.auth.pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES,
+                                      mat->dsa_sk.dilithium_sk, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES,
+                                      in.auth.pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES,
                                       in_sig))
         {
           LOG_ERROR("Failed to sign transparent post-quantum (BQ...) input");
           for (auto &m : pq_input_signing_keys) memwipe(&m, sizeof(m));
           return false;
         }
-        memcpy(in.auth.sig, in_sig.sig, crypto::pqc::ML_DSA_65_SIGNATURE_BYTES);
+        memcpy(in.auth.sig, in_sig.sig, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES);
         crypto::generate_signature(pq_in_prefix_hash, in.real_output_key, mat->owner_sk, in.owner_sig);
         ++signed_inputs;
       }
@@ -932,7 +932,7 @@ namespace cryptonote
       pq_input_signing_keys.clear();
     }
 
-    // Spec 2e §2.1: the account-level ML-DSA-65 signature (tx_extra tag 0x06) is GONE.
+    // Spec 2e §2.1: the account-level ML-DSA-87 signature (tx_extra tag 0x06) is GONE.
     // It authorised nothing — the validator could not bind it to the sender on a privacy
     // chain (audit C-1's own residual), so any key passed — while publishing, in the clear on
     // every BQ spend, a key stable for the life of the wallet: it linked together every BQ
@@ -944,7 +944,7 @@ namespace cryptonote
     // position or length inside tx_extra.
 
     // HIDERING (audit E-5 / finding #4): enforce the tx_extra size ceiling ONCE, here,
-    // after EVERY field is in place — ML-KEM-768 ciphertexts, binding tags and padding. Under
+    // after EVERY field is in place — ML-KEM-1024 ciphertexts, binding tags and padding. Under
     // HFv16 the larger PQ ceiling applies; the live chain (hf < HF_VERSION_PQ) keeps the
     // classic MAX_TX_EXTRA_SIZE.
     {
@@ -1006,8 +1006,8 @@ namespace cryptonote
     else if (pq_transparent_tx)
     {
       // HIDERING Phase 5 (HFv16, A3): a transparent BQ spend has no RingCT signature. Inputs are
-      // authorised by their per-input ML-DSA-65 signatures (signed above) and the external account
-      // ML-DSA-65 signature; balance is plain arithmetic on revealed amounts (checked above:
+      // authorised by their per-input ML-DSA-87 signatures (signed above) and the external account
+      // ML-DSA-87 signature; balance is plain arithmetic on revealed amounts (checked above:
       // summary_outs_money <= summary_inputs_money, the difference being the fee) and re-checked by
       // the consensus validator. Output amounts stay REVEALED (not zeroed) so anyone can verify the
       // balance. tx.version is 2 (so it shares the post-RingCT tx machinery) with an empty/null rct.

@@ -2,7 +2,7 @@
 //
 // Standalone (built like pqc_test.cpp / pq_keygen_test.cpp).
 //
-// WHY THIS EXISTS. liboqs exposes no derandomised keygen for ML-DSA-65, so
+// WHY THIS EXISTS. liboqs exposes no derandomised keygen for ML-DSA-87, so
 // pqc_keygen_from_seed derives it by driving liboqs' `randombytes` hook with a SHAKE256
 // stream. That makes the derived key a function not only of our seed but of HOW MANY BYTES,
 // AND IN WHAT ORDER, liboqs' ML-DSA implementation happens to read from that hook.
@@ -13,21 +13,40 @@
 // funds. That is the risk this file exists to catch, and it is why the 0.15.0 -> 0.16.0
 // upgrade was gated on replaying it.
 //
-// THE VALUES BELOW HOLD ON BOTH VERSIONS. They were generated on 0.15.0 (submodule
-// 97f6b86b1b6d109cfd43cf276ae39c2e776aed80) and re-measured BIT-FOR-BIT on 0.16.0 (submodule
-// 5a1a854b0dc9f2141bdc771c555ee60c37950183, the current pin) before the bump was taken. Not
-// luck: both backends draw exactly one 32-byte block from the RNG hook and then apply the
-// FIPS 204-specified xi -> (pk, sk) derivation, which is deterministic. See
+// THE LEVEL-3 VALUES (ML-KEM-768 / ML-DSA-65) HELD ON BOTH VERSIONS. They were generated on
+// 0.15.0 (submodule 97f6b86b1b6d109cfd43cf276ae39c2e776aed80) and re-measured BIT-FOR-BIT on
+// 0.16.0 (submodule 5a1a854b0dc9f2141bdc771c555ee60c37950183, the current pin) before the bump
+// was taken. Not luck: both backends draw exactly one 32-byte block from the RNG hook and then
+// apply the FIPS 204-specified xi -> (pk, sk) derivation, which is deterministic. See
 // docs/audit/liboqs_0.16.0_upgrade_gate.md §8.
 //
-// A vector that is known-good across two independent backends is worth more than one pinned
-// to a single version: a future bump now has two reference points, not one.
+// THE VALUES NOW IN THIS FILE ARE LEVEL 5 (PQ-4, see regeneration (3) below) and were measured
+// on 0.16.0 only. The next liboqs bump must replay them before it is taken, exactly as the
+// 0.15.0 -> 0.16.0 bump replayed the level-3 ones.
 //
 // Re-run this test after ANY liboqs bump, before shipping it. If it fails, the upgrade is NOT
 // safe to take as-is: it would strand every existing BQ wallet, and needs a migration plan
 // rather than a version bump.
 //
-// TWO DELIBERATE REGENERATIONS HAVE HAPPENED.
+// THREE DELIBERATE REGENERATIONS HAVE HAPPENED.
+//
+// (3) 3 December 2026 — PQ-4 (decision of the operator: option A, the highest standardised
+// level). ML-KEM-768 -> ML-KEM-1024 and ML-DSA-65 -> ML-DSA-87, authorisation type 0x01 -> 0x02,
+// address auth_ver 0x01 -> 0x02. This is a change of ALGORITHM, so every value that is a
+// function of an ML-KEM or ML-DSA key moved, by design: the raw-seed keys, the account keys,
+// the BQ address (length 1770 -> 2298, and the first base58 block, which holds auth_ver), the
+// subaddress (3,9) identity key, its authorisation commitment (also a function of the type
+// byte), the per-output key and both binding tags. Measured on liboqs 0.16.0 only (submodule
+// 5a1a854b0dc9f2141bdc771c555ee60c37950183); there is no earlier version of these values.
+// What did NOT move, and why that matters:
+//   - V_RECOVERY_KEY, V_VIEW_SK (test setup) and V_AUTH_BLIND (a pure hash of the shared
+//     secret and the index): none of them involves ML-KEM or ML-DSA, and all three are
+//     byte-identical — the evidence that only the algorithm changed, not our derivations;
+//   - the BQ address string past its first 11 characters: the Ed25519 spend and view keys it
+//     encodes are unchanged.
+// liboqs' ML-DSA-87 keygen draws exactly ONE 32-byte block from the RNG hook (xi), like
+// ML-DSA-65 did — measured with a counting hook on 0.16.0 — so the derivation stays the
+// deterministic FIPS 204 xi -> (pk, sk) map and the drift guard below keeps its meaning.
 //
 // (2) 12 September 2026 — spec 2e (docs/audit/spec_2e_bq_address_auth_binding.md). The BQ
 // address payload gained an auth_ver byte and a 32-byte authorisation commitment, so the
@@ -71,10 +90,9 @@ using namespace cryptonote;
 using namespace crypto::pqc;
 
 // ---------------------------------------------------------------------------------------
-// FROZEN VECTOR — verified identical on liboqs 0.15.0 AND 0.16.0.
-// Generated 8 September 2026 on 0.15.0 (97f6b86b1b6d109cfd43cf276ae39c2e776aed80);
-// re-measured unchanged on 0.16.0 (5a1a854b0dc9f2141bdc771c555ee60c37950183) on
-// 13 September 2026, which is what allowed the upgrade to be taken.
+// FROZEN VECTOR — level 5 (ML-KEM-1024 / ML-DSA-87), regenerated 3 December 2026 for PQ-4 on
+// liboqs 0.16.0 (5a1a854b0dc9f2141bdc771c555ee60c37950183). The level-3 values it replaces had
+// been verified identical on 0.15.0 and 0.16.0 (8 and 13 September 2026).
 // Do not edit to make a failing test pass: a mismatch is the signal this file exists to
 // produce.
 // ---------------------------------------------------------------------------------------
@@ -91,46 +109,46 @@ static const char *V_PQ_ROOT =
   "b7104c2e5d1f83a6c904e27b3af85160d2c73e94a1580bf6372ed0c845b9e719";
 
 // The user-visible artifact: the BQ... address this seed must always produce.
-static const char *V_BQ_ADDRESS_PREFIX = "BQQpMRu8sXnLTrRAFBheoxESucC4ikKr8dPKhWzJ1rgyfqwmQpnmgrFVjtZpAeq8y";
-static const size_t V_BQ_ADDRESS_LEN = 1770;
-// Keccak-256 of the whole address string, so the full 1770 chars are pinned, not just the head.
+static const char *V_BQ_ADDRESS_PREFIX = "BQQprK5DN4QLTrRAFBheoxESucC4ikKr8dPKhWzJ1rgyfqwmQpnmgrFVjtZpAeq8y";
+static const size_t V_BQ_ADDRESS_LEN = 2298;
+// Keccak-256 of the whole address string, so the full 2298 chars are pinned, not just the head.
 static const char *V_BQ_ADDRESS_KECCAK =
-  "ad941a949bd4fee0ce8d51f87082abda5d44c2aa70f1d14e23d0e4e9a70ba8ae";
+  "a121e693e3b2acd44b698a6c6a9b13b245f80c6b484bd318e2da5a8a0959143a";
 
 // Account-level keys derived from V_PQ_ROOT (Keccak-256 fingerprints). REGENERATED
 // 12 Sep 2026 for CRIT-4 / R2a — see the header. Everything below the account level was
 // re-measured at the same time and came back byte-identical, which is what says the
 // derivation itself did not move.
-static const char *V_MLKEM_PK_KECCAK = "1b5b6df96296f511fdfec2f6d38fcd5e828b549b1f2db315faf4ec28d090a0d9";
-static const char *V_MLKEM_SK_KECCAK = "f221c7b375810e25da31ea36e6b829a418f1233e67d9ed539f2a62773da81040";
-static const char *V_MLDSA_PK_KECCAK = "da1bb5b11ceacdf16271f7b8535e857f838c3e7b7ebf9daccb5db624dc5398c2";
-static const char *V_MLDSA_SK_KECCAK = "ac722285cb9f364627e4251c75cd493807c1dac80c9274e855ee978d9293a6a6";
-static const char *V_MLKEM_PK_HEAD16 = "b7f46892723fda76523bbb749bc20498";
-static const char *V_MLDSA_PK_HEAD16 = "a692062fe4bd6ebdddfd9b91c4acdb4f";
+static const char *V_MLKEM_PK_KECCAK = "707804b04f31b949a745ff2be967c940c7f15a8e02dd2c177558a18129ae5a44";
+static const char *V_MLKEM_SK_KECCAK = "949c47b290e4c0c15b2458a94b689326d8732598cdd9b18ec5c4f0ff85a6564b";
+static const char *V_MLDSA_PK_KECCAK = "70f43e3438a4a95795c3493e1256ecf2446aab57ffa36060dcbd6a1791671eac";
+static const char *V_MLDSA_SK_KECCAK = "1fc254c388def672ad47d1d9e713216fe08cb7bc4ca5887cc360d7ee68f2b0f7";
+static const char *V_MLKEM_PK_HEAD16 = "9975281a8422f94263deb542ef8a8147";
+static const char *V_MLDSA_PK_HEAD16 = "f5e78b04abe2fda889f32d61972aa673";
 
 // Raw-seed derivation, isolating liboqs from Monero's key derivation: seed[i] = 0xA0 + i.
-static const char *V_RAW_MLKEM_PK_KECCAK = "105e923b335343d56c5c21a48b9d3dd37a1e981747bc63f50e3df6bd1de0a2f2";
-static const char *V_RAW_MLDSA_PK_KECCAK = "6ac4fd6136d89cc8c822ce7dd854091f8b8530711ac5d1ca324c03424a60bb47";
+static const char *V_RAW_MLKEM_PK_KECCAK = "0362146d13463e49929130fff69d954cad0af5ae4a57971cf847f6f5cd2a6bfe";
+static const char *V_RAW_MLDSA_PK_KECCAK = "28060c3bb9e0e6af3d6dcfa32dfa54786296bb442ca76f64767cbe6a1685f7c8";
 
-// Per-output ML-DSA-65 key from (shared secret 0x5A^i, output index 7). This is the hot path
+// Per-output ML-DSA-87 key from (shared secret 0x5A^i, output index 7). This is the hot path
 // of a BQ spend: if it moves, previously created BQ outputs become unspendable.
-static const char *V_OUT7_MLDSA_PK_KECCAK = "98967f0d3919a2b9e1fea0938909daba41316942702ac25f868565de91f00339";
+static const char *V_OUT7_MLDSA_PK_KECCAK = "6c7f0afdee7a05fc1aa5b92719a5c5894e507eccd99e3ea9728581a84157bd8a";
 
 // Binding tag over output key 0x33+i and that per-output ML-DSA key (the pre-2e check c).
-static const char *V_BIND_TAG = "9addd37d002e3073cb297a06a1ecb9e3b340ea2c683bfad35ca778ac4570cf3c";
+static const char *V_BIND_TAG = "538bd95ae6d9fd5f7a4cf02a9dceb194e58ec4c3203c74b1430480475695d90c";
 
 // ---- spec 2e ---------------------------------------------------------------------------
-// The ML-DSA-65 IDENTITY key of BQ subaddress (3,9). This is the hot path of a BQ spend under
+// The ML-DSA-87 IDENTITY key of BQ subaddress (3,9). This is the hot path of a BQ spend under
 // spec 2e, and it drives liboqs' randombytes hook exactly as the account key does: if the
 // backend's read pattern moves, every BQ output already created becomes unspendable.
-static const char *V_SUB39_IDPK_KECCAK = "3a1cd062bfa3f6c91f0f4ed5f9d3e4c9cfeb8838ae723b45823a6f5059221dad";
-static const char *V_SUB39_IDSK_KECCAK = "68a286d9f05ae11e594518e0c7250d00d40dfca5c2ad9673a2b02a99e40475e0";
+static const char *V_SUB39_IDPK_KECCAK = "e1de3090301665aaee9f1b015f4b660e19522d3694bdf880d2716169e69cd027";
+static const char *V_SUB39_IDSK_KECCAK = "9dc3a6fa7891e8030222ef911dc2e99cc1ba4c388c1994312f14c1e03978aac0";
 // The address-level commitment to that identity key (pure hash).
-static const char *V_SUB39_AUTH_COMMIT = "4c6ce22f2343729e031899dab7d88d8775c301f8701613c249fc082dd416deec";
+static const char *V_SUB39_AUTH_COMMIT = "5f5f0cedb6900a828dfecf0acb73f398e6b61138e76d6e9541635f4810c38366";
 // The per-output binding blind for (shared secret 0x5A^i, output index 7) (pure hash).
 static const char *V_AUTH_BLIND = "aced0ef294e54233dcffb460367d6e4778923e03e7fca999cc8725ace1d6e1db";
 // The v2 binding tag over output key 0x33+i, that commitment and that blind (validator check c).
-static const char *V_BIND_TAG_V2 = "448a97dfbaa06fe735f1d6b9bfa9227b2136f206149a66c8b868da94f6c5cc48";
+static const char *V_BIND_TAG_V2 = "fe2e473a552eff09dfe5fc59c07d3e42d3f4c08e6f240ab2d6e680b8a6e0bcf9";
 
 // ---------------------------------------------------------------------------------------
 
@@ -205,19 +223,19 @@ static bool test_account_vector()
   { printf("FAIL: BQ address head changed\n      expected %s...\n      got      %.65s...\n", V_BQ_ADDRESS_PREFIX, addr.c_str()); ok = false; }
   ok &= eq("BQ address (full string)", keccak_hex(addr.data(), addr.size()), V_BQ_ADDRESS_KECCAK);
 
-  ok &= eq("ML-KEM-768 public key", keccak_hex(k.pq_keys->kyber_pk, ML_KEM_768_PUBLIC_KEY_BYTES), V_MLKEM_PK_KECCAK);
-  ok &= eq("ML-KEM-768 secret key", keccak_hex(k.pq_keys->kyber_sk, ML_KEM_768_SECRET_KEY_BYTES), V_MLKEM_SK_KECCAK);
-  ok &= eq("ML-DSA-65 public key",  keccak_hex(k.pq_dilithium->dilithium_pk, ML_DSA_65_PUBLIC_KEY_BYTES), V_MLDSA_PK_KECCAK);
-  ok &= eq("ML-DSA-65 secret key",  keccak_hex(k.pq_dilithium->dilithium_sk, ML_DSA_65_SECRET_KEY_BYTES), V_MLDSA_SK_KECCAK);
-  ok &= eq("ML-KEM-768 public key (first 16 bytes)", hexs(k.pq_keys->kyber_pk, 16), V_MLKEM_PK_HEAD16);
-  ok &= eq("ML-DSA-65 public key (first 16 bytes)",  hexs(k.pq_dilithium->dilithium_pk, 16), V_MLDSA_PK_HEAD16);
+  ok &= eq("ML-KEM-1024 public key", keccak_hex(k.pq_keys->kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES), V_MLKEM_PK_KECCAK);
+  ok &= eq("ML-KEM-1024 secret key", keccak_hex(k.pq_keys->kyber_sk, ML_KEM_1024_SECRET_KEY_BYTES), V_MLKEM_SK_KECCAK);
+  ok &= eq("ML-DSA-87 public key",  keccak_hex(k.pq_dilithium->dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES), V_MLDSA_PK_KECCAK);
+  ok &= eq("ML-DSA-87 secret key",  keccak_hex(k.pq_dilithium->dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES), V_MLDSA_SK_KECCAK);
+  ok &= eq("ML-KEM-1024 public key (first 16 bytes)", hexs(k.pq_keys->kyber_pk, 16), V_MLKEM_PK_HEAD16);
+  ok &= eq("ML-DSA-87 public key (first 16 bytes)",  hexs(k.pq_dilithium->dilithium_pk, 16), V_MLDSA_PK_HEAD16);
 
   if (ok)
     printf("PASS: account vector — the two seeds still derive the same BQ address and the same ML-KEM/ML-DSA keys\n");
   return ok;
 }
 
-// Spec 2e — the recipient-held authorisation factor: the per-subaddress ML-DSA-65 identity key
+// Spec 2e — the recipient-held authorisation factor: the per-subaddress ML-DSA-87 identity key
 // (a second derandomised path over liboqs' randombytes hook, so a second drift canary), and the
 // three pure hashes the consensus binding is made of.
 static bool test_auth_vector()
@@ -233,13 +251,13 @@ static bool test_auth_vector()
   pq_dilithium_keys id{};
   const subaddress_index idx{3, 9};
   if (!generate_pq_identity_keys(acc.get_keys(), idx, id)) { printf("FAIL: generate_pq_identity_keys\n"); return false; }
-  ok &= eq("BQ subaddress (3,9) ML-DSA-65 identity public key",
-           keccak_hex(id.dilithium_pk, ML_DSA_65_PUBLIC_KEY_BYTES), V_SUB39_IDPK_KECCAK);
-  ok &= eq("BQ subaddress (3,9) ML-DSA-65 identity secret key",
-           keccak_hex(id.dilithium_sk, ML_DSA_65_SECRET_KEY_BYTES), V_SUB39_IDSK_KECCAK);
+  ok &= eq("BQ subaddress (3,9) ML-DSA-87 identity public key",
+           keccak_hex(id.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES), V_SUB39_IDPK_KECCAK);
+  ok &= eq("BQ subaddress (3,9) ML-DSA-87 identity secret key",
+           keccak_hex(id.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES), V_SUB39_IDSK_KECCAK);
 
   uint8_t commit[32];
-  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA65, id.dilithium_pk, ML_DSA_65_PUBLIC_KEY_BYTES, commit);
+  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA87, id.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit);
   ok &= eq("authorisation commitment of BQ subaddress (3,9)", hexs(commit, 32), V_SUB39_AUTH_COMMIT);
   // and the account helper must agree with the primitive
   std::array<uint8_t, 32> commit2{};
@@ -255,7 +273,7 @@ static bool test_auth_vector()
   crypto::public_key P;
   for (int i = 0; i < 32; ++i) ((uint8_t *)P.data)[i] = (uint8_t)(0x33 + i);
   uint8_t tag[32];
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA65, (const uint8_t *)&P, 32, commit, blind, tag);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t *)&P, 32, commit, blind, tag);
   ok &= eq("binding tag v2 (validator check c)", hexs(tag, 32), V_BIND_TAG_V2);
 
   if (ok)
@@ -274,8 +292,8 @@ static bool test_raw_seed_vector()
   if (!pqc_keygen_from_seed(seed, sizeof(seed), pk, sk)) { printf("FAIL: pqc_keygen_from_seed\n"); return false; }
 
   bool ok = true;
-  ok &= eq("raw-seed ML-KEM-768 public key", keccak_hex(pk.kyber768_pk, ML_KEM_768_PUBLIC_KEY_BYTES), V_RAW_MLKEM_PK_KECCAK);
-  ok &= eq("raw-seed ML-DSA-65 public key",  keccak_hex(pk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES), V_RAW_MLDSA_PK_KECCAK);
+  ok &= eq("raw-seed ML-KEM-1024 public key", keccak_hex(pk.kyber_pk, ML_KEM_1024_PUBLIC_KEY_BYTES), V_RAW_MLKEM_PK_KECCAK);
+  ok &= eq("raw-seed ML-DSA-87 public key",  keccak_hex(pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES), V_RAW_MLDSA_PK_KECCAK);
   if (ok)
     printf("PASS: raw-seed vector — pqc_keygen_from_seed is unchanged (ML-KEM derand + ML-DSA over the SHAKE256 hook)\n");
   return ok;
@@ -290,26 +308,26 @@ static bool test_output_vector()
   pq_public_key opk; pq_secret_key osk;
   if (!pqc_keygen_output_dsa(ss, 7, opk, osk)) { printf("FAIL: pqc_keygen_output_dsa\n"); return false; }
 
-  bool ok = eq("per-output ML-DSA-65 public key (index 7)",
-               keccak_hex(opk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES), V_OUT7_MLDSA_PK_KECCAK);
+  bool ok = eq("per-output ML-DSA-87 public key (index 7)",
+               keccak_hex(opk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES), V_OUT7_MLDSA_PK_KECCAK);
 
   crypto::public_key P;
   for (int i = 0; i < 32; ++i) ((uint8_t *)P.data)[i] = (uint8_t)(0x33 + i);
   uint8_t tag[32];
-  pqc_compute_bind_tag((const uint8_t *)&P, 32, opk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, tag);
+  pqc_compute_bind_tag((const uint8_t *)&P, 32, opk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, tag);
   ok &= eq("binding tag (validator check c)", hexs(tag, 32), V_BIND_TAG);
 
   // The signature is randomised (hedged), so it cannot be pinned — but the key it comes from
   // is pinned above, and it must still verify.
   pq_tx_sig sig;
   const uint8_t msg[32] = {0};
-  if (!pqc_tx_sign(msg, sizeof(msg), osk.dilithium3_sk, ML_DSA_65_SECRET_KEY_BYTES,
-                   opk.dilithium3_pk, ML_DSA_65_PUBLIC_KEY_BYTES, sig)
+  if (!pqc_tx_sign(msg, sizeof(msg), osk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
+                   opk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, sig)
       || !pqc_tx_verify(msg, sizeof(msg), sig))
   { printf("FAIL: the pinned per-output key no longer signs/verifies\n"); ok = false; }
 
   if (ok)
-    printf("PASS: output vector — per-output ML-DSA-65 key and binding tag unchanged\n");
+    printf("PASS: output vector — per-output ML-DSA-87 key and binding tag unchanged\n");
   return ok;
 }
 

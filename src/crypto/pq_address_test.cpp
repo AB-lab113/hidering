@@ -1,5 +1,5 @@
 // HIDERING Phase 5 Step 5 — smoke test: classic B... address parsing is unchanged,
-// and the new BQ... (post-quantum, ML-KEM-768-carrying) address round-trips.
+// and the new BQ... (post-quantum, ML-KEM-1024-carrying) address round-trips.
 #include <cstdio>
 #include <cstring>
 #include <array>
@@ -37,7 +37,7 @@ static bool test_classic_b_address()
 
 static bool test_pq_bq_address()
 {
-  // Build a BQ... address: real Ed25519 spend/view keys + a ML-KEM-768 public key.
+  // Build a BQ... address: real Ed25519 spend/view keys + a ML-KEM-1024 public key.
   account_public_address addr{};
   crypto::secret_key sec;
   crypto::generate_keys(addr.m_spend_public_key, sec);
@@ -45,8 +45,8 @@ static bool test_pq_bq_address()
 
   crypto::pqc::pq_public_key pk; crypto::pqc::pq_secret_key sk;
   if (!crypto::pqc::pqc_keygen(pk, sk)) { printf("FAIL: pqc_keygen\n"); return false; }
-  std::array<uint8_t, 1184> kpk;
-  memcpy(kpk.data(), pk.kyber768_pk, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES);
+  std::array<uint8_t, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES> kpk;
+  memcpy(kpk.data(), pk.kyber_pk, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
   addr.pq_kyber_pk = kpk;
   // Spec 2e: a BQ address also publishes the commitment to its authorisation key.
   std::array<uint8_t, 32> commit{};
@@ -68,7 +68,7 @@ static bool test_pq_bq_address()
   if (!parsed.is_pq()) { printf("FAIL: parsed BQ is_pq()=false\n"); return false; }
   if (parsed.m_spend_public_key != addr.m_spend_public_key ||
       parsed.m_view_public_key  != addr.m_view_public_key) { printf("FAIL: BQ Ed25519 keys mismatch\n"); return false; }
-  if (memcmp(parsed.pq_kyber_pk->data(), kpk.data(), crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES) != 0) { printf("FAIL: BQ ML-KEM-768 key mismatch\n"); return false; }
+  if (memcmp(parsed.pq_kyber_pk->data(), kpk.data(), crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES) != 0) { printf("FAIL: BQ ML-KEM-1024 key mismatch\n"); return false; }
   if (!parsed.pq_auth_commit || *parsed.pq_auth_commit != commit) { printf("FAIL: BQ authorisation commitment mismatch\n"); return false; }
   if (parsed.pq_auth_ver != ::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER) { printf("FAIL: BQ auth version mismatch\n"); return false; }
 
@@ -86,6 +86,19 @@ static bool test_pq_bq_address()
     address_parse_info binfo{};
     if (get_account_address_from_str(binfo, MAINNET, bad)) { printf("FAIL: generic parser accepted an unknown auth version\n"); return false; }
   }
+  // PQ-4: 0x01 is the retired, never-activated ML-DSA-65 / ML-KEM-768 version. An address a
+  // v2.1.0 wallet printed carries it and must be refused just like an unallocated value — the
+  // payload size would differ anyway, so overwrite only the version byte of a valid payload to
+  // prove the version check itself rejects it.
+  {
+    std::string blob;
+    uint64_t prefix = 0;
+    if (!tools::base58::decode_addr(bq_addr, prefix, blob)) { printf("FAIL: cannot decode for the retired-version test\n"); return false; }
+    blob[1] = (char)0x01;
+    const std::string bad = tools::base58::encode_addr(prefix, blob);
+    account_public_address dummy{};
+    if (get_account_address_from_str_pq(dummy, bad)) { printf("FAIL: the retired auth version 0x01 was accepted\n"); return false; }
+  }
 
   // Since Phase 5 A4 the generic entry point ROUTES a BQ... address to the BQ parser
   // (that is what lets `transfer BQ...` work); it must come back flagged is_pq and
@@ -97,7 +110,7 @@ static bool test_pq_bq_address()
   { printf("FAIL: BQ address misclassified by the generic parser (is_pq=%d, is_subaddress=%d)\n",
            (int)info.address.is_pq(), (int)info.is_subaddress); return false; }
 
-  printf("PASS: BQ... address encode + parse round-trip (spend/view + ML-KEM-768 1184B)\n");
+  printf("PASS: BQ... address encode + parse round-trip (spend/view + ML-KEM-1024 1568B)\n");
   return true;
 }
 
@@ -118,7 +131,7 @@ static bool test_bq_prefix_is_stable()
       crypto::secret_key s1, s2;
       crypto::generate_keys(a.m_spend_public_key, s1);
       crypto::generate_keys(a.m_view_public_key, s2);
-      std::array<uint8_t, crypto::pqc::ML_KEM_768_PUBLIC_KEY_BYTES> k{};
+      std::array<uint8_t, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES> k{};
       crypto::rand(k.size(), k.data());
       a.pq_kyber_pk = k;
       std::array<uint8_t, 32> c{};

@@ -3378,7 +3378,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
 
   // HIDERING Phase 5 (HFv16): tx_extra well-formedness for every tx at/after the fork.
   //
-  // Spec 2e §2.1: the account-level ML-DSA-65 signature (tag TX_EXTRA_TAG_PQ_SIG, 0x06) NO
+  // Spec 2e §2.1: the account-level ML-DSA signature (tag TX_EXTRA_TAG_PQ_SIG, 0x06) NO
   // LONGER EXISTS. It authorised nothing — nothing bound it to the sender on a privacy chain
   // (audit C-1's own residual) — while publishing a wallet-lifetime key in the clear on every
   // BQ spend, linking them all. The post-quantum authorisation now lives per-input, bound to
@@ -3389,7 +3389,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
   {
 
     // audit E-5: PQ transactions can legitimately exceed the classic 3000-byte extra cap
-    // (one ML-KEM-768 ciphertext field of about 1.1 kB per BQ output, plus its binding
+    // (one ML-KEM-1024 ciphertext field of about 1.6 kB per BQ output, plus its binding
     // field), so enforce the larger PQ ceiling on the consensus path here (the relay/mempool
     // path enforces it too — see tx_pool.cpp). Anything beyond it is rejected.
     if (tx.extra.size() > MAX_TX_EXTRA_SIZE_PQ)
@@ -3403,7 +3403,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     // raw trailing-byte slice (which an attacker could make ambiguous, since 0x06/0x07
     // bytes occur freely inside other fields' payloads). Enforce: extra is fully
     // well-formed (parse consumes every byte — no trailing garbage, no unknown tags) and
-    // the number of ML-KEM-768 ciphertext fields does not exceed the number of outputs.
+    // the number of ML-KEM-1024 ciphertext fields does not exceed the number of outputs.
     std::vector<tx_extra_field> pq_fields;
     if (!parse_tx_extra(tx.extra, pq_fields) || pq_fields.empty())
     {
@@ -3420,7 +3420,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     // Spec 2e §3.2: tag 0x06 is never acceptable any more.
     if (pq_sig_count != 0)
     {
-      MERROR_VER("Tx " << get_transaction_hash(tx) << " carries a removed account-level ML-DSA-65 signature field (tx_extra 0x06)");
+      MERROR_VER("Tx " << get_transaction_hash(tx) << " carries a removed account-level ML-DSA signature field (tx_extra 0x06)");
       tvc.m_verifivation_failed = true;
       return false;
     }
@@ -3434,12 +3434,12 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     }
     if (kyber_ct_count > tx.vout.size())
     {
-      MERROR_VER("Tx " << get_transaction_hash(tx) << " has more ML-KEM-768 ciphertexts (" << kyber_ct_count << ") than outputs (" << tx.vout.size() << ")");
+      MERROR_VER("Tx " << get_transaction_hash(tx) << " has more ML-KEM-1024 ciphertexts (" << kyber_ct_count << ") than outputs (" << tx.vout.size() << ")");
       tvc.m_verifivation_failed = true;
       return false;
     }
 
-    // The ML-KEM-768 ciphertext fields (now bounded above) are intentionally NOT validated
+    // The ML-KEM-1024 ciphertext fields (now bounded above) are intentionally NOT validated
     // here: consensus holds no recipient key and cannot decapsulate. They ARE covered by the
     // ring/rct signatures, which commit to the full extra. Recovery is wallet-side, via
     // crypto::pqc::pqc_stealth_decaps on output scan (see wallet2.cpp).
@@ -3466,7 +3466,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
 
     if (any_pq)
     {
-      // The per-input signatures (ML-DSA-65 auth.sig and Ed25519 owner_sig) sign the tx prefix
+      // The per-input signatures (ML-DSA-87 auth.sig and Ed25519 owner_sig) sign the tx prefix
       // hash computed with ALL txin_to_key_pq.auth.sig and owner_sig fields zeroed — a signature
       // cannot cover itself. Everything else is covered, the authorisation public keys included.
       //
@@ -3480,8 +3480,8 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
       {
         if (tx.vin[n].type() != typeid(txin_to_key_pq)) continue;
         txin_to_key_pq& in = boost::get<txin_to_key_pq>(tx.vin[n]);
-        saved_sigs.emplace_back(n, std::vector<uint8_t>(in.auth.sig, in.auth.sig + crypto::pqc::ML_DSA_65_SIGNATURE_BYTES));
-        memset(in.auth.sig, 0, crypto::pqc::ML_DSA_65_SIGNATURE_BYTES);
+        saved_sigs.emplace_back(n, std::vector<uint8_t>(in.auth.sig, in.auth.sig + crypto::pqc::ML_DSA_87_SIGNATURE_BYTES));
+        memset(in.auth.sig, 0, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES);
         saved_owner_sigs.emplace_back(n, in.owner_sig);
         memset(&in.owner_sig, 0, sizeof(in.owner_sig));
       }
@@ -3586,14 +3586,14 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
         // commitment the CREATOR of the output put in the binding tag; that commitment came
         // from the recipient's address, which only the payer ever saw. The validator never
         // learns the address — it only checks the opening.
-        if (in.auth_type != crypto::pqc::PQ_AUTH_TYPE_MLDSA65)
+        if (in.auth_type != crypto::pqc::PQ_AUTH_TYPE_MLDSA87)
         {
           MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input has unknown authorisation type " << (unsigned)in.auth_type);
           tvc.m_verifivation_failed = true;
           return false;
         }
         uint8_t auth_commit[32];
-        crypto::pqc::pqc_compute_auth_commit(in.auth_type, in.auth.pk, crypto::pqc::ML_DSA_65_PUBLIC_KEY_BYTES, auth_commit);
+        crypto::pqc::pqc_compute_auth_commit(in.auth_type, in.auth.pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES, auth_commit);
         uint8_t expect_bind[32];
         crypto::pqc::pqc_compute_bind_tag_v2(in.auth_type,
                                              reinterpret_cast<const uint8_t*>(&in.real_output_key), sizeof(in.real_output_key),
@@ -3605,10 +3605,10 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
           tvc.m_verifivation_failed = true;
           return false;
         }
-        // (d) the ML-DSA-65 signature verifies over the (sig-stripped) prefix hash
+        // (d) the ML-DSA-87 signature verifies over the (sig-stripped) prefix hash
         if (!crypto::pqc::pqc_tx_verify(reinterpret_cast<const uint8_t*>(&pq_in_hash), sizeof(pq_in_hash), in.auth))
         {
-          MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input has invalid ML-DSA-65 signature for output " << in.spent_output_index);
+          MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input has invalid ML-DSA-87 signature for output " << in.spent_output_index);
           tvc.m_verifivation_failed = true;
           return false;
         }
@@ -4040,7 +4040,7 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
     {
     case rct::RCTTypeNull: {
       // HIDERING Phase 5 (HFv16, A3): a transparent post-quantum (BQ...) spend carries no RingCT
-      // signature (RCTTypeNull) — it is authorised by per-input ML-DSA-65 signatures and balanced
+      // signature (RCTTypeNull) — it is authorised by per-input ML-DSA-87 signatures and balanced
       // by the revealed-amount conservation rule above (check e). Accept RCTTypeNull for such a tx;
       // otherwise it remains coinbase-only. The PQ pass above already enforced the all-transparent
       // structure (every input txin_to_key_pq, no money creation), so reaching here with PQ inputs

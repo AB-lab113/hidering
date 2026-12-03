@@ -102,15 +102,15 @@ namespace cryptonote {
     );
 
   // HIDERING Phase 5 (HFv16): encode / parse a post-quantum BQ... address that
-  // additionally carries a ML-KEM-768 public key. The rendered string begins "BQ"
+  // additionally carries a ML-KEM-1024 public key. The rendered string begins "BQ"
   // (tag 62 + a fixed leading marker byte — see cryptonote_config.h). The parser fills
   // addr.pq_kyber_pk (so addr.is_pq() becomes true) only when `str` decodes under the BQ
-  // prefix (::config::CRYPTONOTE_PQ_ADDRESS_PREFIX), has the expected 1249-byte payload,
+  // prefix (::config::CRYPTONOTE_PQ_ADDRESS_PREFIX), has the expected 1666-byte payload,
   // and carries the marker byte; otherwise it returns false and the caller should fall
   // back to get_account_address_from_str(). The size+marker checks keep it distinct from
   // a subaddress, which shares the numeric prefix 62.
   //
-  // Decision 4 (design 2b): a BQ SUBADDRESS uses the same 1249-byte layout under a second
+  // Decision 4 (design 2b): a BQ SUBADDRESS uses the same 1666-byte layout under a second
   // marker byte (::config::CRYPTONOTE_PQ_SUBADDRESS_MARKER), because a sender must know it
   // is paying a subaddress — the tx public key becomes r*D and additional keys may be
   // needed — exactly like the classic 60/62 prefix split. `is_subaddress` reports which.

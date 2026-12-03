@@ -332,7 +332,7 @@ private:
       // Stays false for classic outputs, so they are never tweaked even if the tx carries a
       // ML-KEM ciphertext.
       bool received_via_pq_untweak;
-      // HIDERING Phase 5 (HFv16, fix H-5): the per-OUTPUT ML-KEM-768 shared secret that
+      // HIDERING Phase 5 (HFv16, fix H-5): the per-OUTPUT ML-KEM-1024 shared secret that
       // actually matched this output (a tx may carry several ciphertexts, one per BQ output).
       // Set together with received_via_pq_untweak so apply_pq_output_tweak folds in the SAME
       // secret that matched, not blindly ct[0]. Meaningless when received_via_pq_untweak is false.
@@ -342,7 +342,7 @@ private:
     };
 
     // HIDERING Phase 5 (HFv16, decision 4 / design 2b B3): what a BQ output carries for its
-    // recipient in tx_extra — the blinded selection tag and the ML-KEM-768 ciphertext — read
+    // recipient in tx_extra — the blinded selection tag and the ML-KEM-1024 ciphertext — read
     // once per tx and indexed by output (see get_pq_output_fields).
     struct pq_output_field
     {
@@ -712,9 +712,9 @@ private:
     // classic B... addresses stay byte-identical on the wire (Step 5). Adding positional
     // epee fields to either struct would change the transfer format for CLASSIC cold
     // signing too, breaking every published binary — for a feature that is inert until
-    // HFv16. So the PQ material rides alongside, written only from unsigned_tx_set v4.
+    // HFv16. So the PQ material rides alongside, written only from unsigned_tx_set v5 (v4 before PQ-4).
     //
-    // WHAT TRAVELS, AND WHAT DELIBERATELY DOES NOT. Inputs carry the ML-KEM-768
+    // WHAT TRAVELS, AND WHAT DELIBERATELY DOES NOT. Inputs carry the ML-KEM-1024
     // CIPHERTEXT of the output being spent — never the shared secret it decapsulates to.
     // The offline machine recomputes the secret itself with its own pq_keys. A stolen
     // unsigned-tx file therefore grants no BQ spend authority, which is the whole point of
@@ -723,7 +723,7 @@ private:
     struct pq_source_ct
     {
       uint32_t index;                       // index into tx_construction_data::sources
-      crypto::pqc::kyber_ciphertext ct;     // 1088 bytes, BLOB_SERIALIZER'd in tx_extra.h
+      crypto::pqc::kyber_ciphertext ct;     // 1568 bytes, BLOB_SERIALIZER'd in tx_extra.h
       // Decision 4 (design 2b): the subaddress the spent output was received on. Each BQ
       // subaddress has its own ML-KEM key, so the offline signer must know which one to
       // decapsulate with; it re-derives that key itself and checks the claim (see
@@ -742,7 +742,7 @@ private:
     struct pq_dest_kem_pk
     {
       uint32_t index;                       // index into the destination vector it annotates
-      std::string kem_pk;                   // recipient ML-KEM-768 encapsulation key, 1184 bytes
+      std::string kem_pk;                   // recipient ML-KEM-1024 encapsulation key, 1568 bytes
 
       BEGIN_SERIALIZE_OBJECT()
         VARINT_FIELD(index)
@@ -787,7 +787,7 @@ private:
       std::vector<tx_pq_data> pq_data;
 
       // True when this set actually carries post-quantum material and therefore needs the
-      // v4 encoding (and the bumped file-level version byte, see dump_tx_to_str).
+      // v5 encoding (and the bumped file-level version byte, see dump_tx_to_str).
       bool has_pq_data() const
       {
         for (const auto &d: pq_data) if (!d.empty()) return true;
@@ -795,11 +795,13 @@ private:
       }
 
       BEGIN_SERIALIZE_OBJECT()
-        // HIDERING: VERSION_FIELD(4) unconditionally would rewrite the version varint of
-        // EVERY set, including purely classic ones. Emit 4 only when there is post-quantum
-        // material to describe, so a classic unsigned tx still serialises to exactly the
-        // bytes it did before this field existed. Expanded by hand for that reason.
-        uint32_t version = has_pq_data() ? 4 : 3;
+        // HIDERING: VERSION_FIELD(n) unconditionally would rewrite the version varint of
+        // EVERY set, including purely classic ones. Emit a post-quantum version only when there
+        // is post-quantum material to describe, so a classic unsigned tx still serialises to
+        // exactly the bytes it did before this field existed. Expanded by hand for that reason.
+        // PQ-4 (3 Dec 2026): 5, not 4. A v4 set carries ML-KEM-768 ciphertexts (1088 bytes);
+        // read under the ML-KEM-1024 layout it would misparse, so v4 is refused below.
+        uint32_t version = has_pq_data() ? 5 : 3;
         do {
           ar.tag("version");
           ar.serialize_varint(version);
@@ -831,7 +833,11 @@ private:
           FIELD(pq_hf_version)
         // HIDERING Phase 5: present from v4 onward. A v3 set leaves pq_data empty, which is
         // exactly right — it cannot describe a BQ spend, and a v3 set never contains one.
-        if (version >= 4)
+        // PQ-4: a v4 set was made by a level-3 build (ML-KEM-768); its pq_data no longer
+        // parses, and the BQ keys it refers to no longer exist. Refuse it outright.
+        if (version == 4)
+          return false;
+        if (version >= 5)
           FIELD(pq_data)
       END_SERIALIZE()
     };
@@ -1040,7 +1046,7 @@ private:
      * \param  recover              Whether it is a restore
      * \param  two_random           Whether it is a non-deterministic wallet
      * \param  create_address_file  Whether to create an address file
-     * \param  use_pq               HIDERING Phase 5 (HFv16): also derive a ML-KEM-768 BQ...
+     * \param  use_pq               HIDERING Phase 5 (HFv16): also derive a ML-KEM-1024 BQ...
      *                              keypair (post-quantum address). Defaults to false, so
      *                              every existing caller produces an identical classic
      *                              B... wallet (is_pq() == false).
@@ -1272,7 +1278,7 @@ private:
     std::vector<crypto::public_key> get_subaddress_spend_public_keys(uint32_t account, uint32_t begin, uint32_t end) const;
     std::string get_subaddress_as_str(const cryptonote::subaddress_index& index) const;
     // HIDERING Phase 5 (HFv16, decision 4 / design 2b B3): the BQ... form of subaddress
-    // `index` — its classic Ed25519 half plus its own ML-KEM-768 key. (0,0) is the primary BQ
+    // `index` — its classic Ed25519 half plus its own ML-KEM-1024 key. (0,0) is the primary BQ
     // address. Empty string for a wallet without BQ keys.
     std::string get_pq_subaddress_as_str(const cryptonote::subaddress_index& index) const;
     // Spec 2e §4.2 R-c — opt-in to merging BQ subaddresses in one transaction. OFF by default:
@@ -1371,7 +1377,7 @@ private:
     bool sign_tx(unsigned_tx_set &exported_txs, std::vector<wallet2::pending_tx> &ptx, signed_tx_set &signed_txs);
     // HIDERING Phase 5 (HFv16): cold-signing step that rebuilds the post-quantum fields of
     // sources and destinations from unsigned_tx_set::pq_data — decapsulating each transmitted
-    // ML-KEM-768 ciphertext with THIS wallet's own key to recompute the shared secret locally.
+    // ML-KEM-1024 ciphertext with THIS wallet's own key to recompute the shared secret locally.
     // Called by sign_tx; public so the offline half of the split can be exercised and audited
     // on its own. A no-op for a classic set, whose pq_data is empty.
     void restore_pq_construction_data(unsigned_tx_set &exported_txs) const;
@@ -2111,12 +2117,12 @@ private:
                            // transaction — it is re-deriving a secret for an output the scanning
                            // wallet already accepted under this very check.
                            bool require_binding = true) const;
-    // HIDERING Phase 5 (HFv16, A3): recover the ML-KEM-768 shared secret that encapsulated to the
+    // HIDERING Phase 5 (HFv16, A3): recover the ML-KEM-1024 shared secret that encapsulated to the
     // BQ... output held in `td` (re-decapsulating that output's ciphertext and confirming the
-    // un-tweak match), so the spend path can re-derive the per-output ML-DSA-65 key. Returns false
+    // un-tweak match), so the spend path can re-derive the per-output ML-DSA-87 key. Returns false
     // (leaving `ss` untouched) for a classic output or a wallet without pq_keys → is_pq stays
     // false and the source is spent as a normal ring input. Used by transfer_selected_rct.
-    // `ct_out`, when given, also returns the ML-KEM-768 ciphertext the secret came from —
+    // `ct_out`, when given, also returns the ML-KEM-1024 ciphertext the secret came from —
     // that is the half safe to put in an unsigned-tx file for cold signing.
     bool recover_pq_spend_secret(const transfer_details &td, crypto::pqc::kyber_shared_secret &ss,
                                  crypto::pqc::kyber_ciphertext *ct_out = nullptr) const;
@@ -2136,8 +2142,8 @@ private:
     bool should_pick_a_second_output(bool use_rct, size_t n_transfers, const std::vector<size_t> &unused_transfers_indices, const std::vector<size_t> &unused_dust_indices) const;
     std::vector<size_t> get_only_rct(const std::vector<size_t> &unused_dust_indices, const std::vector<size_t> &unused_transfers_indices) const;
     void scan_output(const cryptonote::transaction &tx, bool miner_tx, const crypto::public_key &tx_pub_key, size_t i, tx_scan_info_t &tx_scan_info, int &num_vouts_received, std::unordered_map<cryptonote::subaddress_index, uint64_t> &tx_money_got_in_outs, std::vector<size_t> &outs, bool pool);
-    // HIDERING Phase 5 (HFv16): if this wallet holds a ML-KEM-768 decapsulation key
-    // (account_keys::pq_keys) and `tx` carries a ML-KEM-768 ciphertext, recover the
+    // HIDERING Phase 5 (HFv16): if this wallet holds a ML-KEM-1024 decapsulation key
+    // (account_keys::pq_keys) and `tx` carries a ML-KEM-1024 ciphertext, recover the
     // post-quantum tweak and fold it into tx_scan_info.in_ephemeral so the spend
     // secret / key image match the tweaked one-time output key of a BQ... output.
     // No-op (returns immediately) for every wallet without pq_keys, i.e. all wallets
@@ -2149,8 +2155,8 @@ private:
     // sharing a tx with a ML-KEM ciphertext is never corrupted.
     void apply_pq_output_tweak(const cryptonote::transaction &tx, size_t output_index, tx_scan_info_t &tx_scan_info) const;
     // HIDERING Phase 5 (HFv16, audit F-5): before a BQ... transaction leaves the wallet,
-    // self-check it is structurally well-formed (one ML-KEM-768 ciphertext per BQ destination
-    // + exactly one ML-DSA-65 signature) so a construction bug fails loudly instead of
+    // self-check it is structurally well-formed (one ML-KEM-1024 ciphertext per BQ destination
+    // + exactly one ML-DSA-87 signature) so a construction bug fails loudly instead of
     // silently producing unspendable outputs. No-op below HFv16 / for non-BQ transactions.
     void verify_pq_tx_well_formed(const cryptonote::transaction &tx, const std::vector<cryptonote::tx_destination_entry> &dests, uint8_t hf_version) const;
     void trim_hashchain();

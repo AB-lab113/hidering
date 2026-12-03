@@ -537,7 +537,7 @@ TEST(get_account_address_from_str, fails_on_invalid_address_view_key)
 
 // HIDERING: the legacy hex address format (public_address_outer_blob, parsed via a
 // reinterpret_cast in get_account_address_from_str) relies on sizeof(account_public_address)
-// being exactly spend(32)+view(32). Phase 5 added an optional ML-KEM-768 key
+// being exactly spend(32)+view(32). Phase 5 added an optional ML-KEM-1024 key
 // (boost::optional<...> pq_kyber_pk) to account_public_address, so its sizeof grew and the
 // outer-blob size guard now rejects the 65-byte Monero-era hex blob. This deprecated
 // pre-base58 format is unsupported in HRG; the canonical base58 path is covered above.
