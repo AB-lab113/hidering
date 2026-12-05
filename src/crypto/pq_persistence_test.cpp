@@ -100,7 +100,24 @@ static bool test_bq_key_persistence()
   if (memcmp(&*acc.get_keys().pq_root, &root_plain, sizeof(crypto::secret_key)) != 0)
   { printf("FAIL: the root did not survive encrypt/decrypt in place\n"); return false; }
 
-  printf("PASS: BQ keypair + PQ root persist through encrypt -> serialize -> reload -> decrypt (both encrypted on disk)\n");
+  // Spec 2f: the primary address commitment covers the SLH-DSA key, derived from the root, so
+  // the loader cannot rehydrate it before decryption. It must be ABSENT after load (the BQ
+  // address refuses to render rather than show a wrong one), and refresh_pq_primary_auth_commit
+  // — what wallet2::load_keys_buf calls after decrypting — must restore exactly the original.
+  if (k2.m_account_address.pq_auth_commit)
+  { printf("FAIL: a commitment was rehydrated before the root was decrypted\n"); return false; }
+  if (!get_pq_address_str(k2, MAINNET).empty())
+  { printf("FAIL: a BQ address rendered without its commitment\n"); return false; }
+  if (!refresh_pq_primary_auth_commit(acc2.get_keys_nonconst()))
+  { printf("FAIL: refresh_pq_primary_auth_commit on the reloaded account\n"); return false; }
+  if (!k2.m_account_address.pq_auth_commit || !acc.get_keys().m_account_address.pq_auth_commit
+      || *k2.m_account_address.pq_auth_commit != *acc.get_keys().m_account_address.pq_auth_commit)
+  { printf("FAIL: the reloaded primary commitment differs from the original\n"); return false; }
+  if (get_pq_address_str(k2, MAINNET) != get_pq_address_str(acc.get_keys(), MAINNET))
+  { printf("FAIL: the reloaded BQ address differs from the original\n"); return false; }
+
+  printf("PASS: BQ keypair + PQ root persist through encrypt -> serialize -> reload -> decrypt (both encrypted on disk);\n"
+         "      the address commitment is recomputed from the decrypted root and matches\n");
   return true;
 }
 

@@ -444,8 +444,16 @@ namespace cryptonote
     {
       crypto::public_key real_output_key;
       crypto::pqc::pq_secret_key dsa_sk;
+      crypto::pqc::pq_slh_keys slh;   // spec 2f; left zero in a fee-estimation pass
       crypto::secret_key owner_sk;
     };
+    // Spec 2f §6: an SLH-DSA-SHA2-256s keygen costs ~75 ms and a signature ~1.2 s, per BQ input.
+    // The wallet builds every transaction several times in TRANSACTION_CREATE_FAKE mode to size
+    // its fee, then once in TRANSACTION_CREATE_REAL mode (wallet2::create_transactions_2). As the
+    // dummy bulletproofs do (rctSigs.cpp), a FAKE pass skips that work: the SLH-DSA key and
+    // signature fields stay zero, which has exactly the size of real ones. Such a transaction is
+    // never relayed — the REAL pass rebuilds and signs it.
+    const bool pq_sizing_pass = sender_account_keys.get_device().get_mode() == hw::device::TRANSACTION_CREATE_FAKE;
     std::vector<pq_input_signing_material> pq_input_signing_keys;
     //fill inputs
     int idx = -1;
@@ -513,9 +521,10 @@ namespace cryptonote
           return false;
         }
 
-        // Spec 2e: authorise with the ML-DSA-87 IDENTITY key of the (sub)address the output was
-        // received on — the recipient-held factor. It is derived from the account's PQ root
-        // (CRIT-4), so no shared secret can produce it and a quantum sender cannot forge it.
+        // Spec 2e/2f: authorise with the two IDENTITY keys (ML-DSA-87 and SLH-DSA-SHA2-256s) of
+        // the (sub)address the output was received on — the recipient-held factor. Both derive
+        // from the account's PQ root (CRIT-4), so no shared secret can produce them and a quantum
+        // sender cannot forge them.
         CHECK_AND_ASSERT_MES((bool)src_entr.pq_subaddr, false,
             "is_pq source carries no subaddress index; its identity key cannot be derived (spec 2e)");
         crypto::pqc::pq_dilithium_keys identity;
@@ -525,11 +534,20 @@ namespace cryptonote
           memwipe(&owner_sk, sizeof(owner_sk));
           return false;
         }
+        crypto::pqc::pq_slh_keys slh_identity{};
+        if (!pq_sizing_pass && !generate_pq_slh_keys(sender_account_keys, *src_entr.pq_subaddr, slh_identity))
+        {
+          LOG_ERROR("Failed to derive the BQ (sub)address SLH-DSA-SHA2-256s identity key for the spend");
+          memwipe(&identity, sizeof(identity));
+          memwipe(&owner_sk, sizeof(owner_sk));
+          return false;
+        }
         uint8_t in_auth_blind[32];
         if (!crypto::pqc::pqc_compute_auth_blind(*src_entr.pq_ss, src_entr.real_output_in_tx_index, in_auth_blind))
         {
           LOG_ERROR("Failed to re-derive the BQ binding blind for the spend");
           memwipe(&identity, sizeof(identity));
+          memwipe(&slh_identity, sizeof(slh_identity));
           memwipe(&owner_sk, sizeof(owner_sk));
           return false;
         }
@@ -542,17 +560,19 @@ namespace cryptonote
         // the ECDH-derived mask for a BQ output made by a classic RingCT tx, or the identity
         // mask for one made by a transparent BQ spend.
         in_pq.mask = src_entr.mask;
-        in_pq.auth_type = crypto::pqc::PQ_AUTH_TYPE_MLDSA87;
+        in_pq.auth_type = crypto::pqc::PQ_AUTH_TYPE_MLDSA87_SLHDSA256S;
         memcpy(&in_pq.auth_blind, in_auth_blind, sizeof(in_pq.auth_blind));
-        memcpy(in_pq.auth.pk, identity.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES);
-        memset(in_pq.auth.sig, 0, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES); // signed below, once prefix hash is known
+        memcpy(in_pq.auth->mldsa_pk, identity.dilithium_pk, sizeof(in_pq.auth->mldsa_pk));
+        memcpy(in_pq.auth->slh_pk, slh_identity.slh_pk, sizeof(in_pq.auth->slh_pk));
+        // both signatures (zero-initialised by the box) are made below, once the prefix hash is known
         memset(&in_pq.owner_sig, 0, sizeof(in_pq.owner_sig));               // likewise (CRIT-3)
         // stash the signing material for the post-prefix-hash signing pass, keyed by output key
         crypto::pqc::pq_secret_key identity_sk{};
         memcpy(identity_sk.dilithium_sk, identity.dilithium_sk, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES);
-        pq_input_signing_keys.push_back({real_out_key, identity_sk, owner_sk});
+        pq_input_signing_keys.push_back({real_out_key, identity_sk, slh_identity, owner_sk});
         memwipe(&identity_sk, sizeof(identity_sk));
         memwipe(&identity, sizeof(identity));
+        memwipe(&slh_identity, sizeof(slh_identity));
         memwipe(in_auth_blind, sizeof(in_auth_blind));
         memwipe(&owner_sk, sizeof(owner_sk));
         tx.vin.push_back(in_pq);
@@ -913,17 +933,22 @@ namespace cryptonote
         auto mat = std::find_if(pq_input_signing_keys.begin(), pq_input_signing_keys.end(),
             [&](const pq_input_signing_material &m) { return m.real_output_key == in.real_output_key; });
         CHECK_AND_ASSERT_MES(mat != pq_input_signing_keys.end(), false, "No signing material for a transparent BQ input");
-        crypto::pqc::pq_tx_sig in_sig;
-        if (!crypto::pqc::pqc_tx_sign(reinterpret_cast<const uint8_t*>(&pq_in_prefix_hash), sizeof(pq_in_prefix_hash),
-                                      mat->dsa_sk.dilithium_sk, crypto::pqc::ML_DSA_87_SECRET_KEY_BYTES,
-                                      in.auth.pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES,
-                                      in_sig))
+        // Spec 2f §5: ML-DSA-87 then SLH-DSA-SHA2-256s, both over the same message, no context.
+        const uint8_t *msg = reinterpret_cast<const uint8_t*>(&pq_in_prefix_hash);
+        const bool ok_mldsa = crypto::pqc::pqc_mldsa87_sign(msg, sizeof(pq_in_prefix_hash),
+                                                            mat->dsa_sk.dilithium_sk, sizeof(mat->dsa_sk.dilithium_sk),
+                                                            in.auth->mldsa_sig);
+        const bool ok_slh = ok_mldsa && (pq_sizing_pass
+            || crypto::pqc::pqc_slh256s_sign(msg, sizeof(pq_in_prefix_hash),
+                                             mat->slh.slh_sk, sizeof(mat->slh.slh_sk),
+                                             in.auth->slh_sig));
+        if (!ok_slh)
         {
-          LOG_ERROR("Failed to sign transparent post-quantum (BQ...) input");
+          LOG_ERROR("Failed to sign transparent post-quantum (BQ...) input"
+                    << (ok_mldsa ? " (SLH-DSA-SHA2-256s)" : " (ML-DSA-87)"));
           for (auto &m : pq_input_signing_keys) memwipe(&m, sizeof(m));
           return false;
         }
-        memcpy(in.auth.sig, in_sig.sig, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES);
         crypto::generate_signature(pq_in_prefix_hash, in.real_output_key, mat->owner_sk, in.owner_sig);
         ++signed_inputs;
       }

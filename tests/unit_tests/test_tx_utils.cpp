@@ -173,6 +173,14 @@ TEST(pqc_sizes, ml_dsa_87_and_ml_kem_1024_are_fips_final)
   EXPECT_EQ(32u,   crypto::pqc::ML_KEM_1024_SHARED_SECRET_BYTES);
   // on-wire tx_extra_pq_sig body = pk||sig
   EXPECT_EQ(7219u, PQ_SIG_BODY);
+  // spec 2f (5 Dec 2026): SLH-DSA-SHA2-256s, the second identity key of a BQ (sub)address
+  EXPECT_EQ(64u,    crypto::pqc::SLH_DSA_256S_PUBLIC_KEY_BYTES);  // FIPS 205
+  EXPECT_EQ(128u,   crypto::pqc::SLH_DSA_256S_SECRET_KEY_BYTES);  // FIPS 205
+  EXPECT_EQ(29792u, crypto::pqc::SLH_DSA_256S_SIGNATURE_BYTES);   // FIPS 205
+  EXPECT_EQ(96u,    crypto::pqc::SLH_DSA_256S_KEYGEN_SEED_BYTES);
+  // type-0x03 input authorisation body after auth_blind: mldsa_pk||mldsa_sig||slh_pk||slh_sig
+  EXPECT_EQ(37075u, crypto::pqc::PQ_INPUT_AUTH_BYTES);
+  EXPECT_EQ(37075u, sizeof(crypto::pqc::pq_input_auth));
   // PQ-4: the level-3 sizes kept only to read a .keys file written before 3 Dec 2026
   EXPECT_EQ(1184u, crypto::pqc::LEGACY_ML_KEM_768_PUBLIC_KEY_BYTES);
   EXPECT_EQ(2400u, crypto::pqc::LEGACY_ML_KEM_768_SECRET_KEY_BYTES);
@@ -234,6 +242,8 @@ TEST(pq_consensus, synthetic_key_image_is_deterministic_and_distinct)
 
 // HIDERING Phase 5 (C3, negative consensus — invalid ML-DSA-87 signature). The validator's check
 // (d) verifies the per-input ML-DSA-87 signature over the tx prefix hash; a flipped byte must fail.
+// (pqc_tx_sign/verify is the tx_extra 0x06 pair, refused on chain since spec 2e; the input uses
+// pqc_mldsa87_sign/verify, covered by the next test. Both sit on the same liboqs primitive.)
 TEST(pq_consensus, invalid_ml_dsa_signature_is_rejected)
 {
   crypto::pqc::pq_public_key pk; crypto::pqc::pq_secret_key sk;
@@ -249,6 +259,53 @@ TEST(pq_consensus, invalid_ml_dsa_signature_is_rejected)
   ASSERT_FALSE(crypto::pqc::pqc_tx_verify((const uint8_t*)&msg, sizeof(msg), bad));  // tampered rejected
   crypto::pqc::pq_tx_sig wrongkey = sig; wrongkey.pk[0] ^= 0xFF;                     // key/sig mismatch
   ASSERT_FALSE(crypto::pqc::pqc_tx_verify((const uint8_t*)&msg, sizeof(msg), wrongkey));
+}
+
+// Spec 2f (5 Dec 2026) — checks (d) and (d') of a type-0x03 input: each signature is checked on
+// its own, so a spend with only ONE of the two valid is refused, and the box that carries them
+// keeps value semantics (a copy is independent) while keeping txin_v small.
+TEST(pq_consensus, hybrid_input_needs_both_signatures)
+{
+  crypto::pqc::pq_public_key pk; crypto::pqc::pq_secret_key sk;
+  ASSERT_TRUE(crypto::pqc::pqc_keygen(pk, sk));
+  crypto::pqc::pq_slh_keys slh{};
+  uint8_t root[32]; for (size_t i = 0; i < sizeof(root); ++i) root[i] = (uint8_t)(0x21 + i);
+  ASSERT_TRUE(crypto::pqc::pqc_slh_keygen_subaddress(root, sizeof(root), 2, 5, slh));
+
+  crypto::hash msg; for (size_t i = 0; i < sizeof(msg); ++i) ((uint8_t*)&msg)[i] = (uint8_t)(i * 3 + 1);
+  const uint8_t *m = (const uint8_t*)&msg;
+  cryptonote::txin_to_key_pq in{};
+  memcpy(in.auth->mldsa_pk, pk.dilithium_pk, sizeof(in.auth->mldsa_pk));
+  memcpy(in.auth->slh_pk, slh.slh_pk, sizeof(in.auth->slh_pk));
+  ASSERT_TRUE(crypto::pqc::pqc_mldsa87_sign(m, sizeof(msg), sk.dilithium_sk, sizeof(sk.dilithium_sk), in.auth->mldsa_sig));
+  ASSERT_TRUE(crypto::pqc::pqc_slh256s_sign(m, sizeof(msg), slh.slh_sk, sizeof(slh.slh_sk), in.auth->slh_sig));
+
+  auto d  = [&](const cryptonote::txin_to_key_pq &x) { return crypto::pqc::pqc_mldsa87_verify(m, sizeof(msg), x.auth->mldsa_pk, sizeof(x.auth->mldsa_pk), x.auth->mldsa_sig, sizeof(x.auth->mldsa_sig)); };
+  auto dp = [&](const cryptonote::txin_to_key_pq &x) { return crypto::pqc::pqc_slh256s_verify(m, sizeof(msg), x.auth->slh_pk, sizeof(x.auth->slh_pk), x.auth->slh_sig, sizeof(x.auth->slh_sig)); };
+  ASSERT_TRUE(d(in));
+  ASSERT_TRUE(dp(in));
+
+  cryptonote::txin_to_key_pq only_slh = in;            // deep copy
+  only_slh.auth->mldsa_sig[11] ^= 0x04;
+  EXPECT_FALSE(d(only_slh));
+  EXPECT_TRUE(dp(only_slh));
+  EXPECT_TRUE(d(in)) << "copying the input shared its authorisation body";
+
+  cryptonote::txin_to_key_pq only_mldsa = in;
+  only_mldsa.auth->slh_sig[29000] ^= 0x10;
+  EXPECT_TRUE(d(only_mldsa));
+  EXPECT_FALSE(dp(only_mldsa));
+
+  // A moved-from input reads as zeros and can be written again (no dangling body).
+  cryptonote::txin_to_key_pq moved = std::move(only_mldsa);
+  EXPECT_TRUE(d(moved));
+  EXPECT_EQ(0, only_mldsa.auth->slh_pk[0] | only_mldsa.auth->mldsa_pk[0]);
+  only_mldsa.auth->slh_pk[0] = 1;
+  EXPECT_EQ(1, only_mldsa.auth->slh_pk[0]);
+
+  // The body is on the heap: an input costs a few hundred bytes in memory, not 37 KB, and so
+  // does every classic input sharing the txin_v variant with it.
+  EXPECT_LT(sizeof(cryptonote::txin_v), 512u);
 }
 
 // HIDERING Phase 5 (C3, negative consensus — malformed ML-KEM-1024 ciphertext at parse). Since
@@ -421,9 +478,13 @@ TEST(pq_consensus, txin_to_key_pq_json_valid_and_wire_unchanged)
   for (size_t i = 0; i < sizeof(in.real_output_key); ++i)
     ((uint8_t*)&in.real_output_key)[i] = (uint8_t)(0x40 + i);
   for (size_t i = 0; i < crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES; ++i)
-    in.auth.pk[i] = (uint8_t)(i & 0xFF);
+    in.auth->mldsa_pk[i] = (uint8_t)(i & 0xFF);
   for (size_t i = 0; i < crypto::pqc::ML_DSA_87_SIGNATURE_BYTES; ++i)
-    in.auth.sig[i] = (uint8_t)((i * 7 + 13) & 0xFF);
+    in.auth->mldsa_sig[i] = (uint8_t)((i * 7 + 13) & 0xFF);
+  for (size_t i = 0; i < crypto::pqc::SLH_DSA_256S_PUBLIC_KEY_BYTES; ++i)
+    in.auth->slh_pk[i] = (uint8_t)((i * 11 + 5) & 0xFF);
+  for (size_t i = 0; i < crypto::pqc::SLH_DSA_256S_SIGNATURE_BYTES; ++i)
+    in.auth->slh_sig[i] = (uint8_t)((i * 13 + 29) & 0xFF);
   tx.vin.push_back(in);
 
   cryptonote::tx_out o{};
@@ -439,7 +500,7 @@ TEST(pq_consensus, txin_to_key_pq_json_valid_and_wire_unchanged)
   tx.extra.insert(tx.extra.end(), 32, 0x11);
 
   // mask, owner_sig and auth_blind are left zero (value-initialised): the pin below was taken
-  // that way. auth_type is the struct's default, PQ_AUTH_TYPE_MLDSA87.
+  // that way. auth_type is the struct's default, PQ_AUTH_TYPE_MLDSA87_SLHDSA256S (0x03).
 
   // (1) WIRE FORMAT PIN. binary_archive::tag() is a no-op, so the tag("auth") JSON fix must not
   // move these. They move ONLY when txin_to_key_pq deliberately gains a field — legitimate while
@@ -454,27 +515,37 @@ TEST(pq_consensus, txin_to_key_pq_json_valid_and_wire_unchanged)
   //   7470  PQ-4 (3 Dec 2026): ML-DSA-65 -> ML-DSA-87, under the new auth_type 0x02. The auth
   //         blob grows from 5261 to 7219 bytes: pk 1952 -> 2592 (+640), sig 3309 -> 4627 (+1318),
   //         +1958 in all. Predicted from the sizes, then measured.
+  //   37326 spec 2f (5 Dec 2026): hybrid ML-DSA-87 + SLH-DSA-SHA2-256s, auth_type 0x03. The auth
+  //         body grows from 7219 to 37075 bytes: + slh_pk 64 + slh_sig 29792 = +29856. Predicted
+  //         from the sizes, then measured. The body moved to the heap (pq_input_auth_box) in the
+  //         same change: in memory only, the encoding is the same byte sequence.
   const cryptonote::blobdata blob = cryptonote::tx_to_blob(tx);
-  EXPECT_EQ(7470u, blob.size());
+  EXPECT_EQ(37326u, blob.size());
   crypto::hash blob_hash;
   crypto::cn_fast_hash(blob.data(), blob.size(), blob_hash);
-  EXPECT_EQ(std::string("bda2ae477662122f6e1b2fb7a9e510ced2926b1f9cad5834278bb6948ad76a44"), epee::string_tools::pod_to_hex(blob_hash));
+  EXPECT_EQ(std::string("7ffdff954cb8dd68dcd3dffec11828b9581696d5f2dbaf2fc16fb6b90b260439"), epee::string_tools::pod_to_hex(blob_hash));
 
   // (2a) spec 2e §2.2: an unknown authorisation type is rejected AT PARSE, never skipped.
+  // (2b) PQ-4 / spec 2f: 0x01 (ML-DSA-65) and 0x02 (ML-DSA-87 alone) are retired and refused at
+  // parse like any unknown type. The serialiser refuses to WRITE them too, so each case patches
+  // the type byte of the good blob in place: a hostile peer sends bytes, not structs. The byte
+  // sits right before auth_blind (32 zeros here) and the first mldsa_pk bytes (00 01 02 03).
   {
+    const std::string marker = std::string(1, '\x03') + std::string(32, '\0') + std::string("\x00\x01\x02\x03", 4);
+    const size_t at = blob.find(marker);
+    ASSERT_NE(std::string::npos, at);
+    ASSERT_EQ(std::string::npos, blob.find(marker, at + 1));
+    for (const uint8_t t : {(uint8_t)0x7E, (uint8_t)0x01, (uint8_t)0x02, (uint8_t)0x00, (uint8_t)0x04})
+    {
+      cryptonote::blobdata bad_blob = blob;
+      bad_blob[at] = (char)t;
+      cryptonote::transaction parsed{};
+      EXPECT_FALSE(cryptonote::parse_and_validate_tx_from_blob(bad_blob, parsed)) << "auth_type " << (unsigned)t << " parsed";
+    }
     cryptonote::transaction bad = tx;
-    boost::get<cryptonote::txin_to_key_pq>(bad.vin[0]).auth_type = 0x7E;
-    const cryptonote::blobdata bad_blob = cryptonote::tx_to_blob(bad);
-    cryptonote::transaction parsed{};
-    EXPECT_FALSE(cryptonote::parse_and_validate_tx_from_blob(bad_blob, parsed));
-  }
-  // (2b) PQ-4: 0x01, the retired ML-DSA-65 type, is refused at parse like any unknown type.
-  {
-    cryptonote::transaction bad = tx;
-    boost::get<cryptonote::txin_to_key_pq>(bad.vin[0]).auth_type = 0x01;
-    const cryptonote::blobdata bad_blob = cryptonote::tx_to_blob(bad);
-    cryptonote::transaction parsed{};
-    EXPECT_FALSE(cryptonote::parse_and_validate_tx_from_blob(bad_blob, parsed));
+    boost::get<cryptonote::txin_to_key_pq>(bad.vin[0]).auth_type = 0x02;
+    cryptonote::blobdata unused;
+    EXPECT_FALSE(cryptonote::t_serializable_object_to_blob(bad, unused)) << "the serialiser wrote a retired type";
   }
 
   // (2) the blob still round-trips
@@ -488,8 +559,7 @@ TEST(pq_consensus, txin_to_key_pq_json_valid_and_wire_unchanged)
   EXPECT_EQ(in.real_output_key, in2.real_output_key);
   EXPECT_EQ(in.auth_type, in2.auth_type);
   EXPECT_EQ(in.auth_blind, in2.auth_blind);
-  EXPECT_EQ(0, memcmp(in.auth.pk,  in2.auth.pk,  crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES));
-  EXPECT_EQ(0, memcmp(in.auth.sig, in2.auth.sig, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES));
+  EXPECT_EQ(0, memcmp(&*in.auth, &*in2.auth, sizeof(crypto::pqc::pq_input_auth)));
   EXPECT_EQ(0, memcmp(&in.mask, &in2.mask, sizeof(in.mask)));
   EXPECT_EQ(0, memcmp(&in.owner_sig, &in2.owner_sig, sizeof(in.owner_sig)));
 

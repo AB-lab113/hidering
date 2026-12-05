@@ -799,6 +799,51 @@ def case_g(w, dest, miner):
     mine(12, miner.addr)
 
 
+def case_i(w, dest, miner):
+    """Spec 2f: the hybrid authorisation, through the REAL consensus code. Each tampered spend
+    breaks exactly one rule; all must be rejected, each by its own check, and the honest spend
+    of the same output must then go through."""
+    log("\n== case i: spec 2f — both post-quantum signatures required, both keys bound ==")
+    w.refresh()
+    c = tool_copy(w, "i")
+    gidx, amount, h = primary_bq_gidx(c)
+    daemon = RPC[len("http://"):]
+    log("  BQ output gidx %d, %s HRG, height %d, chain height %d" % (gidx, fmt(amount), h, height()))
+    # The validator reports each rule under the "verify" category, which the default log level
+    # hides: add it (a leading '+' appends to the daemon's current categories).
+    other_rpc("/set_log_categories", {"categories": "+verify:ERROR"})
+    cases = (
+        ("mldsa",   "only SLH-DSA valid (ML-DSA-87 signature broken)", r"invalid ML-DSA-87 signature"),
+        ("slh",     "only ML-DSA-87 valid (SLH-DSA signature broken)", r"invalid SLH-DSA-SHA2-256s signature"),
+        ("slh-key", "SLH-DSA key of another subaddress",               r"binding-tag mismatch"),
+        ("type02",  "auth_type 0x02 (ML-DSA-87 alone, retired)",        r"[Ff]ailed to parse|parse transaction|unknown authorisation type"),
+    )
+    for tamper, what, needle in cases:
+        before = len(daemon_log_lines(needle))
+        acc, why = tool_result(tool("pq", "--wallet", c, "--gidx", str(gidx), "--daemon", daemon,
+                                    "--dest", dest.addr, "--tamper", tamper))
+        seen = daemon_log_lines(needle)
+        log("  i/%s: %s -> %s %s" % (tamper, what, "ACCEPTED" if acc else "rejected", why))
+        if seen[before:]:
+            log("    daemon: %s" % seen[-1][-160:])
+        check(not acc, "i/%s: %s is rejected" % (tamper, what))
+        check(len(seen) > before, "i/%s: rejected by the expected rule (daemon log /%s/)" % (tamper, needle))
+        if acc:
+            mine(1, miner.addr)
+    t0 = time.time()
+    acc, why = tool_result(tool("pq", "--wallet", c, "--gidx", str(gidx), "--daemon", daemon, "--dest", dest.addr))
+    log("  i/honest: the untampered spend of the same output -> %s %s (%.1f s, two builds)"
+        % ("ACCEPTED" if acc else "rejected", why, time.time() - t0))
+    if check(acc, "i: the honest hybrid spend of the same output is accepted"):
+        txid = re.search(r"txid=([0-9a-f]{64})", why).group(1)
+        mine(1, miner.addr)
+        t = tx_json(txid)
+        vin = t["vin"][0].get("key_pq", {}) if t else {}
+        check(vin.get("auth_type") == 3, "i: the mined input carries auth_type 3 (got %s)" % vin.get("auth_type"))
+        check(len(vin.get("auth", "")) == 2 * 37075, "i: the mined input carries a 37075-byte authorisation body (got %d hex chars)" % len(vin.get("auth", "")))
+    mine(11, miner.addr)
+
+
 def case_h(w, dest, miner):
     log("\n== case h: T2 state — the spent BQ subaddresses survive a reopen and a lost cache ==")
     w.refresh()
@@ -879,9 +924,9 @@ def main():
         miner = Wallet("miner", bq=False); wallets.append(miner)
         dst_c = Wallet("dest_classic", bq=False); wallets.append(dst_c)
         dst_q = Wallet("dest_bq", bq=True); wallets.append(dst_q)
-        cases = os.environ.get("CASES", "a b1 b2 c d e f g h").split()
-        if ("f" in cases or "g" in cases) and not (TOOL and os.access(TOOL, os.X_OK)):
-            log("BENCH: cases f/g need hrg_pq_spend_tool (PQ_TOOL=%r)" % TOOL)
+        cases = os.environ.get("CASES", "a b1 b2 c d e f g h i").split()
+        if ("f" in cases or "g" in cases or "i" in cases) and not (TOOL and os.access(TOOL, os.X_OK)):
+            log("BENCH: cases f/g/i need hrg_pq_spend_tool (PQ_TOOL=%r)" % TOOL)
             return 2
         senders, funded = {}, []   # funded: (wallet, address to fund)
         for case in [c for c in cases if c in ("a", "b1", "b2")]:
@@ -904,6 +949,9 @@ def main():
         if "h" in cases:
             w = Wallet("s_h_bq", bq=True); wallets.append(w)
             senders[("h", "sender")] = w; funded.append((w, w.bq_addr))
+        if "i" in cases:
+            w = Wallet("s_i_bq", bq=True); wallets.append(w)
+            senders[("i", "sender")] = w; funded.append((w, w.bq_addr))
         if "g" in cases:
             # funded inside case g, one block before the spend attempt
             senders[("g", "sender")] = Wallet("s_g_bq", bq=True); wallets.append(senders[("g", "sender")])
@@ -971,6 +1019,8 @@ def main():
             case_g(senders[("g", "sender")], dst_c, miner)
         if ("h", "sender") in senders:
             case_h(senders[("h", "sender")], dst_c, miner)
+        if ("i", "sender") in senders:
+            case_i(senders[("i", "sender")], dst_c, miner)
         if OLD_WALLET_BIN:
             classic_only = [senders[("d", l)] for l in ("sweep", "xfer") if ("d", l) in senders]
             if classic_only:

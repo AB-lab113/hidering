@@ -5708,6 +5708,13 @@ void simple_wallet::on_skip_transaction(uint64_t height, const crypto::hash &txi
     return;
 }
 //----------------------------------------------------------------------------------------------------
+void simple_wallet::on_pq_signing(size_t n_bq_inputs)
+{
+  // Spec 2f §6: an SLH-DSA-SHA2-256s signature takes about a second per BQ input; say so.
+  message_writer() << (boost::format(tr("Post-quantum signature of %u BQ input(s) in progress (about %u s on a desktop CPU)..."))
+      % n_bq_inputs % std::max<size_t>(1, (n_bq_inputs * 13 + 9) / 10));
+}
+//----------------------------------------------------------------------------------------------------
 boost::optional<epee::wipeable_string> simple_wallet::on_get_password(const char *reason)
 {
   if (m_locked)

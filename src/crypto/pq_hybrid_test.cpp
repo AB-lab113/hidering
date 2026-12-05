@@ -53,29 +53,35 @@ static bool test_amount_binding_catches_inflation()
   // bound to the output under a per-output blind.
   pq_public_key dsa_pk; pq_secret_key dsa_sk;
   pqc_keygen(dsa_pk, dsa_sk);
+  pq_slh_keys slh{};                      // spec 2f: the second identity key
+  { uint8_t root[32]; for (int i = 0; i < 32; ++i) root[i] = (uint8_t)(0x5A + i);
+    if (!pqc_slh_keygen_subaddress(root, sizeof(root), 0, 0, slh)) { printf("FAIL: slh keygen\n"); return false; } }
+  const uint8_t T = PQ_AUTH_TYPE_MLDSA87_SLHDSA256S;
   uint8_t commit[32], blind[32];
-  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA87, dsa_pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit);
+  pqc_compute_auth_commit(T, dsa_pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, slh.slh_pk, SLH_DSA_256S_PUBLIC_KEY_BYTES, commit);
   if (!pqc_compute_auth_blind(ss, out_index, blind)) { printf("FAIL: auth blind\n"); return false; }
 
   crypto::public_key P; crypto::secret_key p_sec;
   crypto::generate_keys(P, p_sec);
   uint8_t stored_bind[32];
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t *)&P, sizeof(P), commit, blind, stored_bind);
+  pqc_compute_bind_tag_v2(T, (const uint8_t *)&P, sizeof(P), commit, blind, stored_bind);
 
   // --- the attack: spend it declaring 1000x the value -------------------------------------
   // (b) revealed key matches the on-chain output key
   const bool check_b = true; // the attacker uses their real output key, so this passes by construction
   // (c) the binding tag recomputes
   uint8_t recomputed[32];
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t *)&P, sizeof(P), commit, blind, recomputed);
+  pqc_compute_bind_tag_v2(T, (const uint8_t *)&P, sizeof(P), commit, blind, recomputed);
   const bool check_c = memcmp(recomputed, stored_bind, 32) == 0;
-  // (d) the ML-DSA-87 signature verifies
+  // (d) and (d') the ML-DSA-87 and SLH-DSA-SHA2-256s signatures verify
   uint8_t prefix_hash[32];
   for (int i = 0; i < 32; ++i) prefix_hash[i] = (uint8_t)(0x2B + i);
-  pq_tx_sig sig;
-  const bool signed_ok = pqc_tx_sign(prefix_hash, sizeof(prefix_hash), dsa_sk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
-                                     dsa_pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, sig);
-  const bool check_d = signed_ok && pqc_tx_verify(prefix_hash, sizeof(prefix_hash), sig);
+  std::vector<uint8_t> sig_mldsa(ML_DSA_87_SIGNATURE_BYTES), sig_slh(SLH_DSA_256S_SIGNATURE_BYTES);
+  const bool signed_ok = pqc_mldsa87_sign(prefix_hash, sizeof(prefix_hash), dsa_sk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES, sig_mldsa.data())
+                      && pqc_slh256s_sign(prefix_hash, sizeof(prefix_hash), slh.slh_sk, SLH_DSA_256S_SECRET_KEY_BYTES, sig_slh.data());
+  const bool check_d = signed_ok
+      && pqc_mldsa87_verify(prefix_hash, sizeof(prefix_hash), dsa_pk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, sig_mldsa.data(), sig_mldsa.size())
+      && pqc_slh256s_verify(prefix_hash, sizeof(prefix_hash), slh.slh_pk, SLH_DSA_256S_PUBLIC_KEY_BYTES, sig_slh.data(), sig_slh.size());
   // (e) the fully transparent arithmetic rule: inputs >= outputs. With an inflated input the
   // attacker simply creates outputs up to the inflated value, so it is satisfied too.
   const bool check_e = stolen_amount >= stolen_amount;

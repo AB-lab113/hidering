@@ -3466,28 +3466,31 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
 
     if (any_pq)
     {
-      // The per-input signatures (ML-DSA-87 auth.sig and Ed25519 owner_sig) sign the tx prefix
-      // hash computed with ALL txin_to_key_pq.auth.sig and owner_sig fields zeroed — a signature
-      // cannot cover itself. Everything else is covered, the authorisation public keys included.
+      // The per-input signatures (ML-DSA-87 auth->mldsa_sig, SLH-DSA-SHA2-256s auth->slh_sig and
+      // Ed25519 owner_sig) sign the tx prefix hash computed with ALL txin_to_key_pq mldsa_sig,
+      // slh_sig and owner_sig fields zeroed — a signature cannot cover itself, nor the others
+      // (each is produced after the message is fixed). Everything else is covered, both
+      // authorisation public keys included (spec 2f §5).
       //
       // Spec 2e: the tx.extra truncation that used to be needed here is GONE with the 0x06
       // field. The signed message no longer depends on any assumption about a field's position
       // or length inside tx_extra — the same fragility class as the F-4 padding vs E-3
       // canonical-parse interaction.
-      std::vector<std::pair<size_t, std::vector<uint8_t>>> saved_sigs;
+      std::vector<std::pair<size_t, crypto::pqc::pq_input_auth_box>> saved_auths;
       std::vector<std::pair<size_t, crypto::signature>> saved_owner_sigs;
       for (size_t n = 0; n < tx.vin.size(); ++n)
       {
         if (tx.vin[n].type() != typeid(txin_to_key_pq)) continue;
         txin_to_key_pq& in = boost::get<txin_to_key_pq>(tx.vin[n]);
-        saved_sigs.emplace_back(n, std::vector<uint8_t>(in.auth.sig, in.auth.sig + crypto::pqc::ML_DSA_87_SIGNATURE_BYTES));
-        memset(in.auth.sig, 0, crypto::pqc::ML_DSA_87_SIGNATURE_BYTES);
+        saved_auths.emplace_back(n, in.auth);
+        memset(in.auth->mldsa_sig, 0, sizeof(in.auth->mldsa_sig));
+        memset(in.auth->slh_sig, 0, sizeof(in.auth->slh_sig));
         saved_owner_sigs.emplace_back(n, in.owner_sig);
         memset(&in.owner_sig, 0, sizeof(in.owner_sig));
       }
       const crypto::hash pq_in_hash = get_transaction_prefix_hash(tx);
-      for (const auto& sv : saved_sigs)
-        memcpy(boost::get<txin_to_key_pq>(tx.vin[sv.first]).auth.sig, sv.second.data(), sv.second.size());
+      for (auto& sv : saved_auths)
+        boost::get<txin_to_key_pq>(tx.vin[sv.first]).auth = std::move(sv.second);
       for (const auto& so : saved_owner_sigs)
         boost::get<txin_to_key_pq>(tx.vin[so.first]).owner_sig = so.second;
 
@@ -3579,21 +3582,27 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
           tvc.m_verifivation_failed = true;
           return false;
         }
-        // (c) the on-chain binding tag commits real_output_key to this dsa_pk. stored_bind is the
+        // (c) the on-chain binding tag commits real_output_key to these two keys. stored_bind is the
         // bind_tag published in the output's CREATING tx (TX_EXTRA_TAG_PQ_BIND, that output's local
         // index), found above by get_bq_output_bind_tag; compare it to the recomputed value.
         // Spec 2e §3.2 — this IS the C-1 binding. The revealed authorisation key must open the
         // commitment the CREATOR of the output put in the binding tag; that commitment came
         // from the recipient's address, which only the payer ever saw. The validator never
         // learns the address — it only checks the opening.
-        if (in.auth_type != crypto::pqc::PQ_AUTH_TYPE_MLDSA87)
+        // Spec 2f §5: the commitment covers BOTH public keys, so a valid ML-DSA-87 key paired
+        // with any SLH-DSA key other than the address' own (or the reverse) fails here, before
+        // either signature is looked at.
+        uint8_t auth_commit[32];
+        if (in.auth_type != crypto::pqc::PQ_AUTH_TYPE_MLDSA87_SLHDSA256S
+            || !crypto::pqc::pqc_compute_auth_commit(in.auth_type,
+                                                     in.auth->mldsa_pk, sizeof(in.auth->mldsa_pk),
+                                                     in.auth->slh_pk, sizeof(in.auth->slh_pk),
+                                                     auth_commit))
         {
           MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input has unknown authorisation type " << (unsigned)in.auth_type);
           tvc.m_verifivation_failed = true;
           return false;
         }
-        uint8_t auth_commit[32];
-        crypto::pqc::pqc_compute_auth_commit(in.auth_type, in.auth.pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES, auth_commit);
         uint8_t expect_bind[32];
         crypto::pqc::pqc_compute_bind_tag_v2(in.auth_type,
                                              reinterpret_cast<const uint8_t*>(&in.real_output_key), sizeof(in.real_output_key),
@@ -3606,9 +3615,23 @@ bool Blockchain::check_tx_inputs(transaction& tx, tx_verification_context &tvc, 
           return false;
         }
         // (d) the ML-DSA-87 signature verifies over the (sig-stripped) prefix hash
-        if (!crypto::pqc::pqc_tx_verify(reinterpret_cast<const uint8_t*>(&pq_in_hash), sizeof(pq_in_hash), in.auth))
+        if (!crypto::pqc::pqc_mldsa87_verify(reinterpret_cast<const uint8_t*>(&pq_in_hash), sizeof(pq_in_hash),
+                                             in.auth->mldsa_pk, sizeof(in.auth->mldsa_pk),
+                                             in.auth->mldsa_sig, sizeof(in.auth->mldsa_sig)))
         {
           MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input has invalid ML-DSA-87 signature for output " << in.spent_output_index);
+          tvc.m_verifivation_failed = true;
+          return false;
+        }
+        // (d') spec 2f — AND the SLH-DSA-SHA2-256s signature verifies over the same message. Both
+        // are required: a break of the lattice assumption (ML-DSA) or of SHA-2 (SLH-DSA) alone no
+        // longer authorises a spend. Checked last of the two because it is the expensive one
+        // (~2 ms against ~0.05 ms), and only once (c) showed the input opens the right commitment.
+        if (!crypto::pqc::pqc_slh256s_verify(reinterpret_cast<const uint8_t*>(&pq_in_hash), sizeof(pq_in_hash),
+                                             in.auth->slh_pk, sizeof(in.auth->slh_pk),
+                                             in.auth->slh_sig, sizeof(in.auth->slh_sig)))
+        {
+          MERROR_VER("Tx " << get_transaction_hash(tx) << " PQ input has invalid SLH-DSA-SHA2-256s signature for output " << in.spent_output_index);
           tvc.m_verifivation_failed = true;
           return false;
         }

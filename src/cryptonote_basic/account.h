@@ -195,19 +195,15 @@ namespace cryptonote
           }
           memwipe(&raw[0], raw.size()); // audit M4: the copy holds the (encrypted) secret half
         }
+        // Spec 2f: the address' authorisation commitment is NOT rehydrated here any more. It
+        // also covers the SLH-DSA key, which is derived from pq_root, and pq_root is still
+        // encrypted at this point. The loader sets it once the secrets are decrypted
+        // (cryptonote::refresh_pq_primary_auth_commit, called by wallet2::load_keys_buf). Until
+        // then the address has no commitment and refuses to render — never a wrong address.
+        this_ref.m_account_address.pq_auth_commit = boost::none;
         if (d_loaded)
         {
           this_ref.pq_dilithium = d_blob;
-          // Spec 2e: rehydrate the address' authorisation commitment from the (plaintext)
-          // identity public key, exactly as pq_kyber_pk is rehydrated above. Without this a
-          // reloaded BQ wallet would render an address missing its commitment — i.e. a
-          // different address from the one it handed out before being closed.
-          std::array<uint8_t, 32> commit{};
-          crypto::pqc::pqc_compute_auth_commit(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER,
-                                               d_blob.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES,
-                                               commit.data());
-          this_ref.m_account_address.pq_auth_commit = commit;
-          this_ref.m_account_address.pq_auth_ver = ::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER;
           memwipe(&d_blob, sizeof(d_blob)); // audit M4: scrub the transient un-mlocked copy
         }
         else
@@ -370,10 +366,29 @@ namespace cryptonote
   bool generate_pq_identity_keys(const account_keys& keys, const subaddress_index& index,
                                  crypto::pqc::pq_dilithium_keys& out);
 
-  // The 32-byte commitment published in the BQ address of `index`, i.e.
-  // Keccak("HRG_BQ_ADDR_AUTH_v1" || auth_ver || identity_pk). Returns false as above.
+  // Spec 2f §3.2 — the SLH-DSA-SHA2-256s IDENTITY keypair of BQ (sub)address `index`, the
+  // second post-quantum factor. Derived from get_pq_root_secret with pqc_slh_keygen_subaddress
+  // for EVERY index, (0,0) included: nothing is stored, so the .keys file is unchanged. A
+  // keygen costs ~75 ms; callers that need it repeatedly cache the commitment, not the key.
+  // Returns false for an account without pq_dilithium/pq_root, or on a liboqs failure.
+  bool generate_pq_slh_keys(const account_keys& keys, const subaddress_index& index,
+                            crypto::pqc::pq_slh_keys& out);
+
+  // The 32-byte commitment published in the BQ address of `index` (spec 2f §2), i.e.
+  // Keccak("HRG_BQ_ADDR_AUTH_v1" || auth_ver || mldsa_pk || slh_pk), always computed from the
+  // keys (so it needs the decrypted root). Returns false as above.
+  bool compute_pq_auth_commit(const account_keys& keys, const subaddress_index& index,
+                              std::array<uint8_t, 32>& out);
+
+  // Same value, but for (0,0) it returns the commitment already published in
+  // keys.m_account_address when there is one (no keygen, no secret needed).
   bool get_pq_auth_commit(const account_keys& keys, const subaddress_index& index,
                           std::array<uint8_t, 32>& out);
+
+  // Set keys.m_account_address.pq_auth_commit / pq_auth_ver from the (0,0) identity keys. The
+  // secrets must be decrypted. On failure the commitment is left EMPTY (never stale), so the
+  // BQ address refuses to render. Called by generate_pq_keys and by the wallet loader.
+  bool refresh_pq_primary_auth_commit(account_keys& keys);
 
   // The public BQ address of subaddress `index`: the Ed25519 half of the classic subaddress
   // (D, C) plus that subaddress' own ML-KEM-1024 key and authorisation commitment. For (0,0)

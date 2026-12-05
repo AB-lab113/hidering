@@ -4,6 +4,7 @@
 //
 // Thin, allocation-light wrappers over the Open Quantum Safe primitives:
 //   * ML-DSA-87 (OQS_SIG_alg_ml_dsa_87) — signatures
+//   * SLH-DSA-SHA2-256s (OQS_SIG_alg_slh_dsa_pure_sha2_256s) — signatures (spec 2f)
 //   * ML-KEM-1024   (OQS_KEM_alg_ml_kem_1024)   — key encapsulation
 //
 // Each call constructs and frees its OQS_SIG / OQS_KEM handle; these are cheap
@@ -392,18 +393,27 @@ namespace pqc
   // ---------------------------------------------------------------------------------------
   // Spec 2e — recipient-held post-quantum authorisation factor.
   // ---------------------------------------------------------------------------------------
-  void pqc_compute_auth_commit(uint8_t auth_type, const uint8_t *auth_pk, size_t pk_len,
+  bool pqc_compute_auth_commit(uint8_t auth_type,
+                               const uint8_t *mldsa_pk, size_t mldsa_pk_len,
+                               const uint8_t *slh_pk, size_t slh_pk_len,
                                uint8_t out_commit[32])
   {
+    // The only type there is (spec 2f). Fixed lengths make the concatenation unambiguous.
+    if (auth_type != PQ_AUTH_TYPE_MLDSA87_SLHDSA256S
+        || mldsa_pk == nullptr || mldsa_pk_len != ML_DSA_87_PUBLIC_KEY_BYTES
+        || slh_pk == nullptr || slh_pk_len != SLH_DSA_256S_PUBLIC_KEY_BYTES)
+      return false;
     static const char domain[] = "HRG_BQ_ADDR_AUTH_v1";
     std::string buf;
-    buf.reserve((sizeof(domain) - 1) + 1 + pk_len);
+    buf.reserve((sizeof(domain) - 1) + 1 + mldsa_pk_len + slh_pk_len);
     buf.append(domain, sizeof(domain) - 1);
     buf.push_back(static_cast<char>(auth_type));   // typed domain separation (spec 2e §1.3)
-    buf.append(reinterpret_cast<const char*>(auth_pk), pk_len);
+    buf.append(reinterpret_cast<const char*>(mldsa_pk), mldsa_pk_len);
+    buf.append(reinterpret_cast<const char*>(slh_pk), slh_pk_len);
     crypto::hash h;
     crypto::cn_fast_hash(buf.data(), buf.size(), h);
     std::memcpy(out_commit, &h, 32);
+    return true;
   }
 
   bool pqc_compute_auth_blind(const kyber_shared_secret &ss, uint64_t output_index,
@@ -481,6 +491,129 @@ namespace pqc
     if (sig != nullptr) OQS_SIG_free(sig);
     OQS_MEM_cleanse(dsa_seed, sizeof(dsa_seed));
     return ok;
+  }
+
+  bool pqc_slh_keygen_subaddress(const uint8_t *root, size_t root_len,
+                                 uint32_t major, uint32_t minor, pq_slh_keys &out)
+  {
+    if (root == nullptr || root_len == 0)
+      return false;
+
+    ensure_oqs_rng_installed();
+
+    // root || major_le4 || minor_le4, under its own domain: never the ML-DSA or ML-KEM seed.
+    std::string buf;
+    buf.reserve(root_len + 8);
+    buf.append(reinterpret_cast<const char*>(root), root_len);
+    for (int n = 0; n < 4; ++n) buf.push_back(static_cast<char>((major >> (8 * n)) & 0xff));
+    for (int n = 0; n < 4; ++n) buf.push_back(static_cast<char>((minor >> (8 * n)) & 0xff));
+    uint8_t slh_seed[SLH_DSA_256S_KEYGEN_SEED_BYTES];
+    derive_subseed("HRG_BQ_SUBADDR_SLH_v1", reinterpret_cast<const uint8_t*>(buf.data()), buf.size(),
+                   slh_seed, sizeof(slh_seed));
+    OQS_MEM_cleanse(&buf[0], buf.size());
+
+    bool ok = false;
+    OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_slh_dsa_pure_sha2_256s);
+    if (sig != nullptr
+        && sig->length_public_key == SLH_DSA_256S_PUBLIC_KEY_BYTES
+        && sig->length_secret_key == SLH_DSA_256S_SECRET_KEY_BYTES
+        && sig->length_signature == SLH_DSA_256S_SIGNATURE_BYTES)
+    {
+      // No derandomised SLH-DSA keygen in liboqs either: the stream is the keygen's whole
+      // input, bound to THIS THREAD ONLY (audit MOYEN-4). Squeezing a SHAKE256 stream is
+      // chunking-independent, so only the NUMBER of bytes liboqs reads matters; it is pinned.
+      OQS_SHA3_shake256_inc_ctx stream;
+      OQS_SHA3_shake256_inc_init(&stream);
+      OQS_SHA3_shake256_inc_absorb(&stream, slh_seed, sizeof(slh_seed));
+      OQS_SHA3_shake256_inc_finalize(&stream);
+      {
+        scoped_det_rng bind(&stream);
+        ok = OQS_SIG_keypair(sig, out.slh_pk, out.slh_sk) == OQS_SUCCESS;
+      }
+      OQS_SHA3_shake256_inc_ctx_release(&stream);
+    }
+    if (sig != nullptr) OQS_SIG_free(sig);
+    OQS_MEM_cleanse(slh_seed, sizeof(slh_seed));
+    if (!ok)
+      OQS_MEM_cleanse(&out, sizeof(out));
+    return ok;
+  }
+
+  namespace
+  {
+    // One raw sign/verify pair per scheme, with every size checked against liboqs at run
+    // time (audit M-5 posture). Empty context: OQS_SIG_sign / OQS_SIG_verify.
+    bool raw_sign(const char *alg, size_t pk_bytes, size_t sk_bytes, size_t sig_bytes,
+                  const uint8_t *msg, size_t msg_len, const uint8_t *sk, size_t sk_len,
+                  uint8_t *out_sig)
+    {
+      if (msg == nullptr || sk == nullptr || out_sig == nullptr || sk_len != sk_bytes)
+        return false;
+      ensure_oqs_rng_installed(); // both schemes are hedged: they read randombytes
+      bool ok = false;
+      OQS_SIG *sig = OQS_SIG_new(alg);
+      if (sig != nullptr
+          && sig->length_public_key == pk_bytes
+          && sig->length_secret_key == sk_bytes
+          && sig->length_signature == sig_bytes)
+      {
+        size_t produced = 0;
+        ok = OQS_SIG_sign(sig, out_sig, &produced, msg, msg_len, sk) == OQS_SUCCESS
+             && produced == sig_bytes;
+      }
+      if (sig != nullptr) OQS_SIG_free(sig);
+      if (!ok)
+        std::memset(out_sig, 0, sig_bytes);
+      return ok;
+    }
+
+    bool raw_verify(const char *alg, size_t pk_bytes, size_t sig_bytes,
+                    const uint8_t *msg, size_t msg_len, const uint8_t *pk, size_t pk_len,
+                    const uint8_t *sig_in, size_t sig_len)
+    {
+      if (msg == nullptr || pk == nullptr || sig_in == nullptr
+          || pk_len != pk_bytes || sig_len != sig_bytes)
+        return false;
+      bool ok = false;
+      OQS_SIG *sig = OQS_SIG_new(alg);
+      if (sig != nullptr
+          && sig->length_public_key == pk_bytes
+          && sig->length_signature == sig_bytes)
+      {
+        ok = OQS_SIG_verify(sig, msg, msg_len, sig_in, sig_len, pk) == OQS_SUCCESS;
+      }
+      if (sig != nullptr) OQS_SIG_free(sig);
+      return ok;
+    }
+  }
+
+  bool pqc_mldsa87_sign(const uint8_t *msg, size_t msg_len, const uint8_t *sk, size_t sk_len,
+                        uint8_t out_sig[ML_DSA_87_SIGNATURE_BYTES])
+  {
+    return raw_sign(OQS_SIG_alg_ml_dsa_87, ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SECRET_KEY_BYTES,
+                    ML_DSA_87_SIGNATURE_BYTES, msg, msg_len, sk, sk_len, out_sig);
+  }
+
+  bool pqc_mldsa87_verify(const uint8_t *msg, size_t msg_len, const uint8_t *pk, size_t pk_len,
+                          const uint8_t *sig, size_t sig_len)
+  {
+    return raw_verify(OQS_SIG_alg_ml_dsa_87, ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES,
+                      msg, msg_len, pk, pk_len, sig, sig_len);
+  }
+
+  bool pqc_slh256s_sign(const uint8_t *msg, size_t msg_len, const uint8_t *sk, size_t sk_len,
+                        uint8_t out_sig[SLH_DSA_256S_SIGNATURE_BYTES])
+  {
+    return raw_sign(OQS_SIG_alg_slh_dsa_pure_sha2_256s, SLH_DSA_256S_PUBLIC_KEY_BYTES,
+                    SLH_DSA_256S_SECRET_KEY_BYTES, SLH_DSA_256S_SIGNATURE_BYTES,
+                    msg, msg_len, sk, sk_len, out_sig);
+  }
+
+  bool pqc_slh256s_verify(const uint8_t *msg, size_t msg_len, const uint8_t *pk, size_t pk_len,
+                          const uint8_t *sig, size_t sig_len)
+  {
+    return raw_verify(OQS_SIG_alg_slh_dsa_pure_sha2_256s, SLH_DSA_256S_PUBLIC_KEY_BYTES,
+                      SLH_DSA_256S_SIGNATURE_BYTES, msg, msg_len, pk, pk_len, sig, sig_len);
   }
 
   bool pqc_kem_keygen_subaddress(const uint8_t *root, size_t root_len,

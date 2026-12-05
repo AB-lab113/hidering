@@ -195,19 +195,20 @@ namespace cryptonote
 
     // Spec 2e — the TYPED post-quantum authorisation. It replaces the former per-output
     // ML-DSA-87 key (derived from the KEM shared secret, hence known to the sender: CRIT-3)
-    // by the identity key of the (sub)address the output was paid to, which only the
+    // by the identity keys of the (sub)address the output was paid to, which only the
     // recipient can derive. The type selects a body of FIXED size; an unknown type is
     // rejected at parse, never skipped — a skippable field would be a malleable field.
     //
-    //   auth_type = PQ_AUTH_TYPE_MLDSA87 (0x02; 0x01 was the retired ML-DSA-65 type):
-    //     auth_blind(32) || auth.pk(2592) || auth.sig(4627)
+    //   auth_type = PQ_AUTH_TYPE_MLDSA87_SLHDSA256S (0x03, spec 2f; 0x01 was ML-DSA-65 and 0x02
+    //   ML-DSA-87 alone, both retired):
+    //     auth_blind(32) || mldsa_pk(2592) || mldsa_sig(4627) || slh_pk(64) || slh_sig(29792)
     //
     // auth_blind is the one-way blinding factor of the binding tag (pqc_compute_auth_blind).
-    // Without it, revealing auth.pk once would let anyone recompute the address commitment and
+    // Without it, revealing the keys once would let anyone recompute the address commitment and
     // sweep the chain for every output ever sent to that subaddress — see spec 2e §2.4.
-    uint8_t auth_type = crypto::pqc::PQ_AUTH_TYPE_MLDSA87;
+    uint8_t auth_type = crypto::pqc::PQ_AUTH_TYPE_MLDSA87_SLHDSA256S;
     crypto::hash auth_blind;
-    crypto::pqc::pq_tx_sig auth;        // ML-DSA-87 pk(2592) || sig(4627), per (sub)address
+    crypto::pqc::pq_input_auth_box auth; // the 37075-byte body after auth_blind, on the heap
 
     BEGIN_SERIALIZE_OBJECT()
       VARINT_FIELD(amount)
@@ -218,10 +219,10 @@ namespace cryptonote
       VARINT_FIELD(auth_type)
       // Spec 2e §2.2: the body size is a pure function of the type. Refuse anything else here,
       // at the parse boundary, so no later code can be handed a half-understood field.
-      if (auth_type != crypto::pqc::PQ_AUTH_TYPE_MLDSA87) return false;
+      if (auth_type != crypto::pqc::PQ_AUTH_TYPE_MLDSA87_SLHDSA256S) return false;
       FIELD(auth_blind)
-      // auth is a fixed-size (7219-byte) trivially-copyable POD; serialise as a raw blob
-      // (no BLOB_SERIALIZER registration needed in this TU — that lives in tx_extra.h).
+      // The body is a fixed-size (37075-byte) trivially-copyable POD of byte arrays in wire
+      // order; serialise it as a raw blob (no BLOB_SERIALIZER registration needed).
       // The tag() is REQUIRED even for a blob: without it the JSON archive emits the blob
       // as a bare value with no key and no separator, producing invalid JSON
       // (`"real_output_key": "63..e8""6906.."`) in obj_to_json_str — i.e. in the as_json the
@@ -230,7 +231,7 @@ namespace cryptonote
       // unchanged — pinned by pq_consensus.txin_to_key_pq_json_valid_and_wire_unchanged.
       // Same idiom as MAGIC_FIELD (serialization.h): tag() then serialize_blob().
       ar.tag("auth");
-      ar.serialize_blob(&auth, sizeof(auth));
+      ar.serialize_blob(&*auth, sizeof(crypto::pqc::pq_input_auth));
       if (!ar.good()) return false;
     END_SERIALIZE()
   };

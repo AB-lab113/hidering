@@ -2564,7 +2564,7 @@ bool wallet2::confirm_pq_output(const crypto::public_key &output_public_key, con
       uint8_t blind[32];
       uint8_t expect[32];
       if (field.has_bind
-          && cryptonote::get_pq_auth_commit(m_account.get_keys(), claimed, our_commit)
+          && get_pq_auth_commit_cached(claimed, our_commit)
           && crypto::pqc::pqc_compute_auth_blind(cand, i, blind))
       {
         crypto::pqc::pqc_compute_bind_tag_v2(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER,
@@ -2682,6 +2682,28 @@ cryptonote::subaddress_index wallet2::allocate_fresh_pq_subaddress(uint32_t majo
   const cryptonote::subaddress_index index = peek_fresh_pq_subaddress(*this, major);
   expand_subaddresses(index);
   return index;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::get_pq_auth_commit_cached(const cryptonote::subaddress_index &index, std::array<uint8_t, 32> &out) const
+{
+  {
+    boost::lock_guard<boost::mutex> lock(m_pq_auth_commit_cache_mutex);
+    const auto it = m_pq_auth_commit_cache.find(index);
+    if (it != m_pq_auth_commit_cache.end())
+    {
+      out = it->second;
+      return true;
+    }
+  }
+  // (0,0) is read from the primary address; any other index derives both identity keys from the
+  // root, which is garbage while the keys are encrypted in memory — do not cache that.
+  if (!index.is_zero() && !pq_secrets_usable())
+    return false;
+  if (!cryptonote::get_pq_auth_commit(m_account.get_keys(), index, out))
+    return false;
+  boost::lock_guard<boost::mutex> lock(m_pq_auth_commit_cache_mutex);
+  m_pq_auth_commit_cache[index] = out;
+  return true;
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::pq_secrets_usable() const
@@ -5205,6 +5227,7 @@ bool wallet2::clear()
   m_subaddresses.clear();
   m_pq_subaddresses.clear();
   m_pq_subaddress_indices.clear();
+  { boost::lock_guard<boost::mutex> lock(m_pq_auth_commit_cache_mutex); m_pq_auth_commit_cache.clear(); }
   m_subaddress_labels.clear();
   m_multisig_rounds_passed = 0;
   m_device_last_key_image_sync = 0;
@@ -6106,6 +6129,15 @@ bool wallet2::load_keys_buf(const std::string& keys_buf, const epee::wipeable_st
              "the BQ address of this wallet has changed");
   }
 
+  // Spec 2f: the primary BQ address commits to the SLH-DSA key of (0,0) as well, which derives
+  // from pq_root — so its commitment is computed here, once the secrets are decrypted, and not
+  // by account_keys' loader (see account.h). Without it the BQ address refuses to render.
+  if (r && keys.pq_root && keys.pq_dilithium && !keys.m_account_address.pq_auth_commit)
+  {
+    THROW_WALLET_EXCEPTION_IF(!cryptonote::refresh_pq_primary_auth_commit(m_account.get_keys_nonconst()),
+        error::wallet_internal_error, "failed to derive the commitment of the BQ address from the post-quantum root");
+  }
+
   if (r)
   {
     if (!m_is_background_wallet)
@@ -6861,6 +6893,7 @@ std::string wallet2::exchange_multisig_keys(const epee::wipeable_string &passwor
     m_subaddresses.clear();
     m_pq_subaddresses.clear();
     m_pq_subaddress_indices.clear();
+    { boost::lock_guard<boost::mutex> lock(m_pq_auth_commit_cache_mutex); m_pq_auth_commit_cache.clear(); }
     m_subaddress_labels.clear();
     this->add_subaddress_account(tr("Primary account"));
 
@@ -11137,6 +11170,12 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
     // BQ.../ML-DSA-87 paths activate exactly at HFv16. get_pq_hf_version() returns 0
     // on the live chain (hf 15), keeping all post-quantum logic inert pre-fork.
     const uint8_t pq_hf = get_pq_hf_version();
+    if (!sizing_pass && m_callback)
+    {
+      const size_t n_bq = std::count_if(sources.begin(), sources.end(), [](const cryptonote::tx_source_entry &e) { return e.is_pq; });
+      if (n_bq > 0)
+        m_callback->on_pq_signing(n_bq);
+    }
     bool r = cryptonote::construct_tx_and_get_tx_key(m_account.get_keys(), m_subaddresses, sources, splitted_dsts, change_dts.addr, extra, tx, tx_key, additional_tx_keys, true, rct_config, use_view_tags, pq_hf);
     LOG_PRINT_L2("constructed tx, r="<<r);
     THROW_WALLET_EXCEPTION_IF(!r, error::tx_not_constructed, sources, dsts, m_nettype);

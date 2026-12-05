@@ -6,8 +6,9 @@
 // NIST-standardised post-quantum primitives on top of the existing CLSAG/Ed25519
 // ring-signature machinery (which is left untouched):
 //
-//   * ML-DSA-87   (FIPS 204, formerly CRYSTALS-Dilithium5, NIST level 5) — the post-quantum
-//     authorisation of a transparent BQ spend.
+//   * ML-DSA-87   (FIPS 204, formerly CRYSTALS-Dilithium5, NIST level 5) and
+//     SLH-DSA-SHA2-256s (FIPS 205, formerly SPHINCS+, NIST level 5) — together, the
+//     post-quantum authorisation of a transparent BQ spend (spec 2f: both must verify).
 //   * ML-KEM-1024 (FIPS 203, formerly CRYSTALS-Kyber1024,  NIST level 5) — key
 //     encapsulation, mixed into the classical ECDH derivation for the new BQ... addresses.
 //
@@ -15,6 +16,8 @@
 // standardised level, the one CNSA 2.0 requires, after Anthropic's 30 Nov 2026 theoretical
 // quantum result on the module-lattice problems behind both standards (no practical effect on
 // standardised sizes). Nothing was activated before: HFv16 has never been live.
+// PQ-4 step 2 (5 Dec 2026, spec 2f): the spend authorisation became hybrid, ML-DSA-87 AND
+// SLH-DSA-SHA2-256s, so that it no longer rests on the lattice assumption alone.
 //
 // NB: struct members and wallet-file KV keys keep the historical "dilithium"/"kyber"
 // naming (dilithium_pk, kyber_sk, "pq_dilithium", "pq_keys", ...). The algorithms behind
@@ -30,6 +33,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace crypto
 {
@@ -47,6 +51,15 @@ namespace pqc
   constexpr size_t ML_KEM_1024_KEYPAIR_SEED_BYTES = 64;
   // Seed length (ξ) ML-DSA-87 keygen consumes from the RNG (FIPS 204: 32 bytes).
   constexpr size_t ML_DSA_87_KEYGEN_SEED_BYTES = 32;
+  // PQ-4 step 2 (spec 2f) — SLH-DSA-SHA2-256s (FIPS 205, NIST level 5, "pure" variant,
+  // OQS_SIG_alg_slh_dsa_pure_sha2_256s). Hash-based: its security rests on SHA-2 alone, so it
+  // does not share ML-DSA's lattice assumption. That is the point of pairing the two.
+  constexpr size_t SLH_DSA_256S_PUBLIC_KEY_BYTES = 64;
+  constexpr size_t SLH_DSA_256S_SECRET_KEY_BYTES = 128;
+  constexpr size_t SLH_DSA_256S_SIGNATURE_BYTES  = 29792;
+  // What SLH-DSA-SHA2-256s keygen reads from the RNG: SK.seed || SK.prf || PK.seed (FIPS 205
+  // §10.1, 3 x 32 bytes), in ONE call in liboqs 0.16.0 — measured, and pinned by pq_vector_test.
+  constexpr size_t SLH_DSA_256S_KEYGEN_SEED_BYTES = 96;
 
   // PQ-4: sizes of the level-3 keys (ML-KEM-768 / ML-DSA-65) written by builds before
   // 3 December 2026. Used ONLY to read an old .keys file: its secrets are decrypted by
@@ -90,6 +103,58 @@ namespace pqc
   struct kyber_shared_secret
   {
     uint8_t ss[ML_KEM_1024_SHARED_SECRET_BYTES];
+  };
+
+  // PQ-4 step 2 (spec 2f §3.2) — the SLH-DSA-SHA2-256s keypair of a BQ (sub)address. Never
+  // stored: derived from the PQ root on demand (pqc_slh_keygen_subaddress), for every index
+  // including (0,0), and wiped after use.
+  struct pq_slh_keys
+  {
+    uint8_t slh_pk[SLH_DSA_256S_PUBLIC_KEY_BYTES];
+    uint8_t slh_sk[SLH_DSA_256S_SECRET_KEY_BYTES];
+  };
+
+  // PQ-4 step 2 (spec 2f §4) — the body of a type-0x03 authorisation carried by a transparent
+  // BQ input, after auth_blind: the (sub)address' two identity public keys and their two
+  // signatures over the same message. Fields are in wire order and are all byte arrays, so the
+  // struct has no padding and IS the wire encoding (static_assert below).
+  struct pq_input_auth
+  {
+    uint8_t mldsa_pk[ML_DSA_87_PUBLIC_KEY_BYTES];
+    uint8_t mldsa_sig[ML_DSA_87_SIGNATURE_BYTES];
+    uint8_t slh_pk[SLH_DSA_256S_PUBLIC_KEY_BYTES];
+    uint8_t slh_sig[SLH_DSA_256S_SIGNATURE_BYTES];
+  };
+  constexpr size_t PQ_INPUT_AUTH_BYTES = ML_DSA_87_PUBLIC_KEY_BYTES + ML_DSA_87_SIGNATURE_BYTES
+                                       + SLH_DSA_256S_PUBLIC_KEY_BYTES + SLH_DSA_256S_SIGNATURE_BYTES;
+  static_assert(sizeof(pq_input_auth) == PQ_INPUT_AUTH_BYTES, "pq_input_auth must have no padding");
+  static_assert(PQ_INPUT_AUTH_BYTES == 37075, "type-0x03 authorisation body changed size");
+
+  // The 37 KB body above, held on the HEAP with value semantics. Held inline, it would size
+  // every cryptonote::txin_v — boost::variant reserves its largest alternative — so every input
+  // of every transaction in memory, classic inputs and coinbase included, would take ~37 KB
+  // instead of a few dozen bytes (7.4 KB per input already with the 7 KB body of step 1). A
+  // mining-pool wallet keeps the prefix of every transaction it received: thousands of them.
+  // The wire and file encodings are unchanged (they serialise the body itself, see
+  // txin_to_key_pq). Copies are deep; a moved-from box reads as zeros and reallocates on write.
+  class pq_input_auth_box
+  {
+  public:
+    pq_input_auth_box() : p_(new pq_input_auth()) {}                 // value-initialised: zeros
+    pq_input_auth_box(const pq_input_auth_box &o) : p_(new pq_input_auth(o.get())) {}
+    pq_input_auth_box(pq_input_auth_box &&o) noexcept : p_(std::move(o.p_)) {}
+    pq_input_auth_box &operator=(const pq_input_auth_box &o) { if (this != &o) mut() = o.get(); return *this; }
+    pq_input_auth_box &operator=(pq_input_auth_box &&o) noexcept { p_.swap(o.p_); return *this; }
+
+    pq_input_auth *operator->() { return &mut(); }
+    const pq_input_auth *operator->() const { return &get(); }
+    pq_input_auth &operator*() { return mut(); }
+    const pq_input_auth &operator*() const { return get(); }
+
+  private:
+    pq_input_auth &mut() { if (!p_) p_.reset(new pq_input_auth()); return *p_; }
+    const pq_input_auth &get() const { static const pq_input_auth zero{}; return p_ ? *p_ : zero; }
+    std::unique_ptr<pq_input_auth> p_;
   };
 
   // Generate a fresh post-quantum keypair (ML-DSA-87 + ML-KEM-1024).
@@ -270,20 +335,28 @@ namespace pqc
   // commitment as opaque and only knows "open it the way this type says".
   enum : uint8_t
   {
-    // 0x01 was ML-DSA-65 (NIST level 3), never activated; retired by PQ-4 (3 Dec 2026) and
-    // rejected at parse like any other unknown type. Never reuse the value.
-    PQ_AUTH_TYPE_MLDSA87 = 0x02,   // auth_pk = ML-DSA-87 public key of the (sub)address
+    // 0x01 was ML-DSA-65 (NIST level 3), never activated; retired by PQ-4 (3 Dec 2026).
+    // 0x02 was ML-DSA-87 alone (PQ-4 step 1), never published; retired by spec 2f (5 Dec 2026).
+    // Both are rejected at parse like any other unknown type. Never reuse either value.
+    //
+    // Hybrid, NIST level 5 (spec 2f): the (sub)address has an ML-DSA-87 key AND an
+    // SLH-DSA-SHA2-256s key, the input carries both and BOTH signatures must verify. A break of
+    // the lattice assumption alone, or of SHA-2 alone, no longer authorises a spend.
+    PQ_AUTH_TYPE_MLDSA87_SLHDSA256S = 0x03,
   };
   // Body size of a typed authorisation, a pure function of the type (the consensus rejects
   // an unknown type at parse rather than skipping it — see the spec, §2.2).
   constexpr size_t PQ_AUTH_BLIND_BYTES = 32;
 
-  // The address-level commitment to the authorisation key:
-  //   auth_commit = Keccak("HRG_BQ_ADDR_AUTH_v1" || auth_type || auth_pk)
+  // The address-level commitment to the authorisation keys (spec 2f §2):
+  //   auth_commit = Keccak("HRG_BQ_ADDR_AUTH_v1" || auth_type || mldsa_pk || slh_pk)
   // auth_type is IN the preimage on purpose: without it a future type could produce the same
   // commitment from different material, and the consensus would accept a key of one type
-  // against a commitment written for another.
-  void pqc_compute_auth_commit(uint8_t auth_type, const uint8_t *auth_pk, size_t pk_len,
+  // against a commitment written for another. Both keys have fixed lengths for this type, so
+  // the concatenation is unambiguous; any other length is refused (returns false).
+  bool pqc_compute_auth_commit(uint8_t auth_type,
+                               const uint8_t *mldsa_pk, size_t mldsa_pk_len,
+                               const uint8_t *slh_pk, size_t slh_pk_len,
                                uint8_t out_commit[32]);
 
   // The per-output blinding factor of the binding tag:
@@ -316,6 +389,28 @@ namespace pqc
   // reads. It is a HOT PATH for BQ spends and is pinned in pq_vector_test for that reason.
   bool pqc_dsa_keygen_subaddress(const uint8_t *root, size_t root_len,
                                  uint32_t major, uint32_t minor, pq_dilithium_keys &out);
+
+  // PQ-4 step 2 (spec 2f §3.2) — the SLH-DSA-SHA2-256s identity keypair of a BQ (sub)address:
+  //   slh_seed = SHAKE256("HRG_BQ_SUBADDR_SLH_v1" || root || major_le4 || minor_le4)
+  // for EVERY index, (0,0) included — nothing is added to the .keys file. Same root as the
+  // ML-DSA key (cryptonote::get_pq_root_secret, CRIT-4). Like ML-DSA, liboqs has no
+  // derandomised SLH-DSA keygen, so the per-thread randombytes hook (MOYEN-4) drives it; it
+  // reads SLH_DSA_256S_KEYGEN_SEED_BYTES and is pinned in pq_vector_test. ~75 ms.
+  bool pqc_slh_keygen_subaddress(const uint8_t *root, size_t root_len,
+                                 uint32_t major, uint32_t minor, pq_slh_keys &out);
+
+  // Raw ML-DSA-87 and SLH-DSA-SHA2-256s signing and verification of `msg`, with the empty
+  // context (FIPS 204/205), as used by the type-0x03 authorisation. Every length is checked
+  // against the fixed size of the scheme (false on mismatch). SLH-DSA signing is hedged (it
+  // reads 32 bytes of randomness) and takes ~1.2 s; verification ~2 ms.
+  bool pqc_mldsa87_sign(const uint8_t *msg, size_t msg_len, const uint8_t *sk, size_t sk_len,
+                        uint8_t out_sig[ML_DSA_87_SIGNATURE_BYTES]);
+  bool pqc_mldsa87_verify(const uint8_t *msg, size_t msg_len, const uint8_t *pk, size_t pk_len,
+                          const uint8_t *sig, size_t sig_len);
+  bool pqc_slh256s_sign(const uint8_t *msg, size_t msg_len, const uint8_t *sk, size_t sk_len,
+                        uint8_t out_sig[SLH_DSA_256S_SIGNATURE_BYTES]);
+  bool pqc_slh256s_verify(const uint8_t *msg, size_t msg_len, const uint8_t *pk, size_t pk_len,
+                          const uint8_t *sig, size_t sig_len);
 
   void pqc_kem_pk_fingerprint(const uint8_t *kem_pk, size_t pk_len, bq_sel_tag &out);
   // derivation_len must be 32 (a crypto::key_derivation); false otherwise.

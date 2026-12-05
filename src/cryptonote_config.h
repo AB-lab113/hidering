@@ -334,13 +334,15 @@ namespace config
   // Spec 2e (T4): the version/capacity byte of the BQ address payload, sitting immediately
   // after the marker — i.e. BEFORE any interpretable field, so a parser can reject a version
   // it does not know without having parsed anything. It selects how the trailing 32-byte
-  // auth_commit is opened; 0x02 = ML-DSA-87 identity key per (sub)address (PQ-4). 0x01 was the
-  // never-activated ML-DSA-65 version; a 0x01 address is rejected like any unknown version.
+  // auth_commit is opened; 0x03 = ML-DSA-87 AND SLH-DSA-SHA2-256s identity keys per
+  // (sub)address (spec 2f, NIST level 5, hybrid). 0x01 was the never-activated ML-DSA-65
+  // version and 0x02 the never-published ML-DSA-87-only one (PQ-4 step 1); both are rejected
+  // like any unknown version. It equals the input's auth_type (static_assert in account.cpp).
   //
   // It lands in the FIRST 8-byte base58 block (varint(62) | marker | auth_ver | B[0..4]), so
   // like the marker it has to be checked empirically against the rendered "BQ" prefix before
   // any new value is allocated (see pq_address_test, which does exactly that).
-  uint8_t const CRYPTONOTE_PQ_ADDRESS_AUTH_VER = 0x02;
+  uint8_t const CRYPTONOTE_PQ_ADDRESS_AUTH_VER = 0x03;
   uint16_t const P2P_DEFAULT_PORT = 19740;
   uint16_t const RPC_DEFAULT_PORT = 19741;
   uint16_t const ZMQ_RPC_DEFAULT_PORT = 19742;

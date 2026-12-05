@@ -51,6 +51,11 @@ DISABLE_VS_WARNINGS(4244 4345)
 
   namespace cryptonote
 {
+  // Spec 2f: the address' auth_ver and the input's auth_type name the same scheme, and both
+  // enter the binding tag (wallet: the address' value; validator: the input's). Keep them equal.
+  static_assert(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER == crypto::pqc::PQ_AUTH_TYPE_MLDSA87_SLHDSA256S,
+                "BQ address auth_ver and BQ input auth_type must agree");
+
 
   //-----------------------------------------------------------------
   hw::device& account_keys::get_device() const  {
@@ -371,21 +376,31 @@ DISABLE_VS_WARNINGS(4244 4345)
     memcpy(kpk.data(), pq_pk.kyber_pk, crypto::pqc::ML_KEM_1024_PUBLIC_KEY_BYTES);
     keys.m_account_address.pq_kyber_pk = kpk;
 
-    // Spec 2e: publish the commitment to the account's ML-DSA-87 identity key. The address is
-    // the ONLY place it appears; the chain never sees it until a spend reveals the key itself.
-    std::array<uint8_t, 32> commit{};
-    crypto::pqc::pqc_compute_auth_commit(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER,
-                                         pq_pk.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES,
-                                         commit.data());
-    keys.m_account_address.pq_auth_commit = commit;
-    keys.m_account_address.pq_auth_ver = ::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER;
-
     // audit M4: the secret material now lives in the mlocked keys.pq_keys / keys.pq_dilithium
     // members (pinned against swap). Scrub the plaintext keygen output and the transient
     // un-mlocked stack copies (pq_sk, sk, dk) so no unprotected residue is left on the stack.
     memwipe(&pq_sk, sizeof(pq_sk));
     memwipe(&sk, sizeof(sk));
     memwipe(&dk, sizeof(dk));
+
+    // Spec 2e/2f: publish the commitment to the account's two identity keys. The address is
+    // the ONLY place it appears; the chain never sees it until a spend reveals the keys.
+    return refresh_pq_primary_auth_commit(keys);
+  }
+  //-----------------------------------------------------------------
+  bool refresh_pq_primary_auth_commit(account_keys& keys)
+  {
+    // Drop any previous value first: on failure the address must have NO commitment (and so
+    // refuse to render, see get_account_address_as_str_pq) rather than a stale one.
+    keys.m_account_address.pq_auth_commit = boost::none;
+    std::array<uint8_t, 32> commit{};
+    if (!compute_pq_auth_commit(keys, subaddress_index{0, 0}, commit))
+    {
+      MERROR("refresh_pq_primary_auth_commit: cannot derive the BQ identity keys of (0,0)");
+      return false;
+    }
+    keys.m_account_address.pq_auth_commit = commit;
+    keys.m_account_address.pq_auth_ver = ::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER;
     return true;
   }
   //-----------------------------------------------------------------
@@ -441,17 +456,56 @@ DISABLE_VS_WARNINGS(4244 4345)
                                                   index.major, index.minor, out);
   }
   //-----------------------------------------------------------------
-  bool get_pq_auth_commit(const account_keys& keys, const subaddress_index& index,
-                          std::array<uint8_t, 32>& out)
+  bool generate_pq_slh_keys(const account_keys& keys, const subaddress_index& index,
+                            crypto::pqc::pq_slh_keys& out)
+  {
+    // Spec 2f §3.2: every index, (0,0) included, is derived from the root; nothing is stored.
+    if (!keys.pq_dilithium)
+      return false;
+    const crypto::secret_key* root = get_pq_root_secret(keys);
+    if (root == nullptr)
+    {
+      // audit CRIT-4: no root, no derivation. Never fall back to the spend key.
+      MERROR("generate_pq_slh_keys: account has no post-quantum root secret");
+      return false;
+    }
+    return crypto::pqc::pqc_slh_keygen_subaddress(reinterpret_cast<const uint8_t*>(root), sizeof(*root),
+                                                  index.major, index.minor, out);
+  }
+  //-----------------------------------------------------------------
+  bool compute_pq_auth_commit(const account_keys& keys, const subaddress_index& index,
+                              std::array<uint8_t, 32>& out)
   {
     crypto::pqc::pq_dilithium_keys id;
     if (!generate_pq_identity_keys(keys, index, id))
       return false;
-    crypto::pqc::pqc_compute_auth_commit(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER,
-                                         id.dilithium_pk, crypto::pqc::ML_DSA_87_PUBLIC_KEY_BYTES,
-                                         out.data());
+    crypto::pqc::pq_slh_keys slh;
+    if (!generate_pq_slh_keys(keys, index, slh))
+    {
+      memwipe(&id, sizeof(id));
+      return false;
+    }
+    const bool ok = crypto::pqc::pqc_compute_auth_commit(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER,
+                                                         id.dilithium_pk, sizeof(id.dilithium_pk),
+                                                         slh.slh_pk, sizeof(slh.slh_pk),
+                                                         out.data());
     memwipe(&id, sizeof(id));
-    return true;
+    memwipe(&slh, sizeof(slh));
+    return ok;
+  }
+  //-----------------------------------------------------------------
+  bool get_pq_auth_commit(const account_keys& keys, const subaddress_index& index,
+                          std::array<uint8_t, 32>& out)
+  {
+    // (0,0): the value published in the primary address, set by refresh_pq_primary_auth_commit
+    // from these same keys. Reading it avoids a ~75 ms SLH-DSA keygen, and works while the
+    // secrets are encrypted in memory.
+    if (index.is_zero() && keys.m_account_address.pq_auth_commit)
+    {
+      out = *keys.m_account_address.pq_auth_commit;
+      return true;
+    }
+    return compute_pq_auth_commit(keys, index, out);
   }
   //-----------------------------------------------------------------
   bool get_pq_subaddress(const account_keys& keys, const subaddress_index& index,

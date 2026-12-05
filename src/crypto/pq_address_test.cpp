@@ -86,18 +86,23 @@ static bool test_pq_bq_address()
     address_parse_info binfo{};
     if (get_account_address_from_str(binfo, MAINNET, bad)) { printf("FAIL: generic parser accepted an unknown auth version\n"); return false; }
   }
-  // PQ-4: 0x01 is the retired, never-activated ML-DSA-65 / ML-KEM-768 version. An address a
-  // v2.1.0 wallet printed carries it and must be refused just like an unallocated value — the
-  // payload size would differ anyway, so overwrite only the version byte of a valid payload to
-  // prove the version check itself rejects it.
+  // PQ-4: 0x01 is the retired, never-activated ML-DSA-65 / ML-KEM-768 version, and 0x02 the
+  // never-published ML-DSA-87-only version of PQ-4 step 1 (spec 2f replaced it by 0x03). An
+  // address carrying either must be refused just like an unallocated value — overwrite only the
+  // version byte of a valid payload to prove the version check itself rejects it (for 0x02 the
+  // payload size is the same as today's, so nothing else would catch it).
+  static_assert(::config::CRYPTONOTE_PQ_ADDRESS_AUTH_VER == 0x03, "spec 2f: BQ addresses are auth_ver 0x03");
+  for (const uint8_t retired : {(uint8_t)0x01, (uint8_t)0x02})
   {
     std::string blob;
     uint64_t prefix = 0;
     if (!tools::base58::decode_addr(bq_addr, prefix, blob)) { printf("FAIL: cannot decode for the retired-version test\n"); return false; }
-    blob[1] = (char)0x01;
+    blob[1] = (char)retired;
     const std::string bad = tools::base58::encode_addr(prefix, blob);
     account_public_address dummy{};
-    if (get_account_address_from_str_pq(dummy, bad)) { printf("FAIL: the retired auth version 0x01 was accepted\n"); return false; }
+    if (get_account_address_from_str_pq(dummy, bad)) { printf("FAIL: the retired auth version 0x%02x was accepted\n", (unsigned)retired); return false; }
+    address_parse_info binfo{};
+    if (get_account_address_from_str(binfo, MAINNET, bad)) { printf("FAIL: generic parser accepted the retired auth version 0x%02x\n", (unsigned)retired); return false; }
   }
 
   // Since Phase 5 A4 the generic entry point ROUTES a BQ... address to the BQ parser

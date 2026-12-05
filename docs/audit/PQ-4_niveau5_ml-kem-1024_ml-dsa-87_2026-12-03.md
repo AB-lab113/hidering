@@ -4,7 +4,8 @@
 **Portée : HFv16 uniquement, jamais activé → aucun impact sur la chaîne live (hf 15), aucun
 wallet en service touché, aucune action opérateur requise.** Les adresses classiques B... ne
 changent pas.
-**Statut : ✅ FAIT** (ce commit). Étape 2 (double signature ML-DSA-87 + SLH-DSA-128s) à suivre.
+**Statut : ✅ FAIT** (ce commit). Étape 2 (double signature ML-DSA-87 + SLH-DSA) : faite le
+5 déc. 2026 avec SLH-DSA-SHA2-256s (niveau 5), voir `PQ-4_etape2_hybride_slh-dsa-256s_2026-12-05.md`.
 **Origine :** décision d'Ab du 3 déc. 2026 : passer les adresses BQ au plus haut niveau de
 sécurité standardisé par le NIST (catégorie 5), celui que retient la suite CNSA 2.0 de la NSA.
 
@@ -122,8 +123,9 @@ Tout sur ce build, en local (Linux x86-64), le 3 déc. 2026.
 
 ## 6. Reste à faire (hors de cette étape)
 
-- Étape 2 : spécification puis implémentation de la double signature ML-DSA-87 + SLH-DSA-128s
-  (type `0x03`, seul type accepté au final).
+- Étape 2 : spécification puis implémentation de la double signature ML-DSA-87 + SLH-DSA
+  (type `0x03`, seul type accepté au final). Faite le 5 déc. 2026, avec SLH-DSA-SHA2-256s
+  (niveau 5, et non 128s) : voir la note de l'étape 2.
 - Contrôle des vecteurs figés sur ARM64 (macOS), par la CI.
 - Textes publics (livre blanc §6, README, site) : étape 3.
 - Inchangé : M-11 (pas d'audit tiers de liboqs, acceptation de risque documentée), vraie hauteur

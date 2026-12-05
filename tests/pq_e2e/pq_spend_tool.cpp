@@ -15,6 +15,12 @@
 //   pq     spend one BQ output of the wallet through the post-quantum path (txin_to_key_pq) at
 //          once, whatever its age. Before the P3-HAUT-1 fix nothing enforces the minimum spend
 //          age on that path.
+//          With --tamper <what> (spec 2f), the honest spend is altered after signing, to reach
+//          one consensus rule of the hybrid authorisation at a time:
+//            mldsa    one byte of the ML-DSA-87 signature flipped: only SLH-DSA valid -> (d)
+//            slh      one byte of the SLH-DSA signature flipped: only ML-DSA valid -> (d')
+//            slh-key  the SLH-DSA key of another subaddress of the wallet -> (c)
+//            type02   the input's auth_type byte set to 0x02 (ML-DSA-87 alone, retired) -> parse
 //
 // The transaction is submitted to the daemon (send_raw_transaction) and the daemon's verdict is
 // printed as one line:  RESULT accepted txid=<hash>   or   RESULT rejected <reason and flags>.
@@ -22,6 +28,7 @@
 // Usage: hrg_pq_spend_tool info --wallet <file>
 //        hrg_pq_spend_tool ring --wallet <file> --gidx <n> --daemon <host:port> --dest <B... address>
 //        hrg_pq_spend_tool pq   --wallet <file> --gidx <n> --daemon <host:port> --dest <B... address>
+//                               [--tamper mldsa|slh|slh-key|type02]
 // Exit:  0 = the command ran (for ring/pq: whatever the daemon decided, see RESULT)
 //        2 = bench problem (bad arguments, wallet or daemon unusable)
 
@@ -53,6 +60,7 @@ namespace
   }
 
   constexpr uint64_t RING_SIZE = 32;   // consensus floor and wallet default (HIDERING)
+  constexpr size_t SLH_DSA_256S_SIG_TAMPER_AT = 20000; // a byte inside the SLH-DSA signature
 }
 
 // wallet2 declares `friend class ::wallet_accessor_test;` for tests: this class gives the tool the
@@ -201,9 +209,12 @@ namespace
     req.grace_blocks = 10;
     d.json_rpc("get_fee_estimate", req, res);
     mask = res.quantization_mask ? res.quantization_mask : 1;
+    // The LOWEST priority level, which is what the pool requires. The tool used the highest
+    // level until spec 2f, but that one (290000000/byte on regtest, against 5800 for the
+    // lowest) times a 37 KB hybrid BQ input is ~12 HRG: more than the e2e outputs hold.
     uint64_t f = res.fee;
-    for (uint64_t x : res.fees)
-      f = std::max(f, x);
+    if (!res.fees.empty())
+      f = std::max(f, res.fees[0]);
     return f;
   }
 
@@ -231,15 +242,14 @@ namespace
     return tx;
   }
 
-  void submit(daemon_t &d, const cryptonote::transaction &tx)
+  void submit_blob(daemon_t &d, const cryptonote::blobdata &blob, const crypto::hash &txid)
   {
     cryptonote::COMMAND_RPC_SEND_RAW_TX::request req{};
     cryptonote::COMMAND_RPC_SEND_RAW_TX::response res{};
-    req.tx_as_hex = epee::string_tools::buff_to_hex_nodelimer(cryptonote::tx_to_blob(tx));
+    req.tx_as_hex = epee::string_tools::buff_to_hex_nodelimer(blob);
     req.do_not_relay = false;
     req.do_sanity_checks = false;   // the rings are picked at random, not by the wallet's gamma
     d.json("/send_raw_transaction", req, res);
-    const crypto::hash txid = cryptonote::get_transaction_hash(tx);
     if (res.status == CORE_RPC_STATUS_OK && !res.not_relayed)
     {
       std::cout << "RESULT accepted txid=" << epee::string_tools::pod_to_hex(txid) << std::endl;
@@ -250,6 +260,11 @@ namespace
               << (res.low_mixin ? " low_mixin" : "") << (res.fee_too_low ? " fee_too_low" : "")
               << (res.too_few_outputs ? " too_few_outputs" : "") << (res.sanity_check_failed ? " sanity_check_failed" : "")
               << (res.not_relayed ? " not_relayed" : "") << std::endl;
+  }
+
+  void submit(daemon_t &d, const cryptonote::transaction &tx)
+  {
+    submit_blob(d, cryptonote::tx_to_blob(tx), cryptonote::get_transaction_hash(tx));
   }
 }
 
@@ -397,6 +412,47 @@ int main(int argc, char **argv)
   memwipe(&bq.ss, sizeof(bq.ss));
   if (src.pq_ss)
     memwipe(&*src.pq_ss, sizeof(*src.pq_ss));
+
+  const std::string tamper = opt.count("--tamper") ? opt["--tamper"] : std::string();
+  if (!tamper.empty())
+  {
+    if (mode != "pq" || tx.vin.size() != 1 || tx.vin[0].type() != typeid(cryptonote::txin_to_key_pq))
+      bench("--tamper needs a pq spend with one post-quantum input");
+    cryptonote::txin_to_key_pq &in = boost::get<cryptonote::txin_to_key_pq>(tx.vin[0]);
+    if (tamper == "mldsa")
+      in.auth->mldsa_sig[17] ^= 0x01;
+    else if (tamper == "slh")
+      in.auth->slh_sig[SLH_DSA_256S_SIG_TAMPER_AT] ^= 0x01;
+    else if (tamper == "slh-key")
+    {
+      // A valid SLH-DSA key of this very wallet, but of another subaddress: (c) must reject.
+      const cryptonote::subaddress_index other{td.m_subaddr_index.major, td.m_subaddr_index.minor + 1};
+      crypto::pqc::pq_slh_keys k{};
+      if (!cryptonote::generate_pq_slh_keys(keys, other, k))
+        bench("cannot derive the SLH-DSA key of another subaddress");
+      memcpy(in.auth->slh_pk, k.slh_pk, sizeof(in.auth->slh_pk));
+      memwipe(&k, sizeof(k));
+    }
+    else if (tamper == "type02")
+    {
+      // The serialiser refuses to write a retired type, so patch the byte in the blob, as a
+      // hostile peer would send it. It sits right before auth_blind and the ML-DSA key.
+      cryptonote::blobdata blob = cryptonote::tx_to_blob(tx);
+      std::string marker(1, (char)crypto::pqc::PQ_AUTH_TYPE_MLDSA87_SLHDSA256S);
+      marker.append(reinterpret_cast<const char*>(&in.auth_blind), sizeof(in.auth_blind));
+      marker.append(reinterpret_cast<const char*>(in.auth->mldsa_pk), 16);
+      const size_t at = blob.find(marker);
+      if (at == std::string::npos || blob.find(marker, at + 1) != std::string::npos)
+        bench("cannot locate the auth_type byte in the blob");
+      blob[at] = 0x02;
+      std::cout << "tamper type02: auth_type byte patched to 0x02" << std::endl;
+      submit_blob(d, blob, cryptonote::get_transaction_hash(tx));
+      return 0;
+    }
+    else
+      bench("unknown --tamper " + tamper);
+    std::cout << "tamper " << tamper << " applied" << std::endl;
+  }
   submit(d, tx);
   return 0;
 }

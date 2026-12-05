@@ -525,10 +525,10 @@ void toJsonValue(rapidjson::Writer<epee::byte_stream>& dest, const cryptonote::t
   INSERT_INTO_JSON_OBJECT(dest, owner_sig, txin.owner_sig);
   INSERT_INTO_JSON_OBJECT(dest, auth_type, txin.auth_type);
   INSERT_INTO_JSON_OBJECT(dest, auth_blind, txin.auth_blind);
-  // auth is a 7219-byte POD (pk||sig) — too large for the stack-based to_hex::array generic
-  // serializer, so emit it as a heap-allocated hex string.
+  // auth is a 37075-byte POD (mldsa_pk||mldsa_sig||slh_pk||slh_sig) — too large for the
+  // stack-based to_hex::array generic serializer, so emit it as a heap-allocated hex string.
   {
-    const std::string auth_hex = epee::to_hex::string(epee::as_byte_span(txin.auth));
+    const std::string auth_hex = epee::to_hex::string(epee::as_byte_span(*txin.auth));
     dest.Key("auth");
     dest.String(auth_hex.data(), auth_hex.size());
   }
@@ -553,7 +553,7 @@ void fromJsonValue(const rapidjson::Value& val, cryptonote::txin_to_key_pq& txin
   const auto auth_it = val.FindMember("auth");
   if (auth_it == val.MemberEnd())
     throw MISSING_KEY("auth");
-  json::read_hex(auth_it->value, epee::as_mut_byte_span(txin.auth));
+  json::read_hex(auth_it->value, epee::as_mut_byte_span(*txin.auth));
 }
 
 

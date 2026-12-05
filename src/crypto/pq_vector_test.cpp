@@ -28,7 +28,20 @@
 // safe to take as-is: it would strand every existing BQ wallet, and needs a migration plan
 // rather than a version bump.
 //
-// THREE DELIBERATE REGENERATIONS HAVE HAPPENED.
+// FOUR DELIBERATE REGENERATIONS HAVE HAPPENED.
+//
+// (4) 5 December 2026 — spec 2f (docs/audit/spec_2f_bq_hybrid_mldsa87_slhdsa256s.md, approved by
+// the operator: hybrid ML-DSA-87 + SLH-DSA-SHA2-256s, NIST level 5). The authorisation type and
+// the address auth_ver became 0x03, and the address commitment now covers the SLH-DSA key too.
+// What MOVED, by design: the BQ address (same length, 2298; new first block, which holds
+// auth_ver, and new digest, which holds the commitment), the subaddress (3,9) authorisation
+// commitment and the v2 binding tag (both functions of the type byte, the first also of the new
+// key). What did NOT move, and must not: every ML-KEM / ML-DSA key (raw-seed, account,
+// per-output, subaddress (3,9) identity), the recovery/view keys, the binding blind and the v1
+// tag — the evidence that no existing derivation changed. NEW vectors pin the SLH-DSA keys of
+// (0,0) and (3,9) (a third derivation over the randombytes hook) and the number of bytes the
+// SLH-DSA keygen reads from it (96, in one call). Measured on liboqs 0.16.0
+// (5a1a854b0dc9f2141bdc771c555ee60c37950183).
 //
 // (3) 3 December 2026 — PQ-4 (decision of the operator: option A, the highest standardised
 // level). ML-KEM-768 -> ML-KEM-1024 and ML-DSA-65 -> ML-DSA-87, authorisation type 0x01 -> 0x02,
@@ -80,6 +93,10 @@
 #include <cstring>
 #include <string>
 
+#include <oqs/oqs.h>
+
+#include <vector>
+
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
 #include "crypto/pqc.h"
@@ -108,12 +125,14 @@ static const char *V_VIEW_SK =
 static const char *V_PQ_ROOT =
   "b7104c2e5d1f83a6c904e27b3af85160d2c73e94a1580bf6372ed0c845b9e719";
 
-// The user-visible artifact: the BQ... address this seed must always produce.
-static const char *V_BQ_ADDRESS_PREFIX = "BQQprK5DN4QLTrRAFBheoxESucC4ikKr8dPKhWzJ1rgyfqwmQpnmgrFVjtZpAeq8y";
+// The user-visible artifact: the BQ... address this seed must always produce. Regenerated
+// 5 Dec 2026 for spec 2f, see (4): only the first 11 characters (auth_ver) and the digest
+// (commitment) moved; length and the middle of the string are byte-identical.
+static const char *V_BQ_ADDRESS_PREFIX = "BQQqMCFHrb2LTrRAFBheoxESucC4ikKr8dPKhWzJ1rgyfqwmQpnmgrFVjtZpAeq8y";
 static const size_t V_BQ_ADDRESS_LEN = 2298;
 // Keccak-256 of the whole address string, so the full 2298 chars are pinned, not just the head.
 static const char *V_BQ_ADDRESS_KECCAK =
-  "a121e693e3b2acd44b698a6c6a9b13b245f80c6b484bd318e2da5a8a0959143a";
+  "42ce446e9dffca69135a421dc482f08e2161c4773cd5bbd4ff52e22046e0fc71";
 
 // Account-level keys derived from V_PQ_ROOT (Keccak-256 fingerprints). REGENERATED
 // 12 Sep 2026 for CRIT-4 / R2a — see the header. Everything below the account level was
@@ -143,12 +162,27 @@ static const char *V_BIND_TAG = "538bd95ae6d9fd5f7a4cf02a9dceb194e58ec4c3203c74b
 // backend's read pattern moves, every BQ output already created becomes unspendable.
 static const char *V_SUB39_IDPK_KECCAK = "e1de3090301665aaee9f1b015f4b660e19522d3694bdf880d2716169e69cd027";
 static const char *V_SUB39_IDSK_KECCAK = "9dc3a6fa7891e8030222ef911dc2e99cc1ba4c388c1994312f14c1e03978aac0";
-// The address-level commitment to that identity key (pure hash).
-static const char *V_SUB39_AUTH_COMMIT = "5f5f0cedb6900a828dfecf0acb73f398e6b61138e76d6e9541635f4810c38366";
+// The address-level commitment (pure hash). Spec 2f: over (3,9)'s ML-DSA AND SLH-DSA keys,
+// type 0x03 — regenerated 5 Dec 2026, see (4).
+static const char *V_SUB39_AUTH_COMMIT = "a6eebe89e2da4e47e3154c3dd5e96a52d7d6c5aaa6913ebd5b35b19697028d20";
 // The per-output binding blind for (shared secret 0x5A^i, output index 7) (pure hash).
 static const char *V_AUTH_BLIND = "aced0ef294e54233dcffb460367d6e4778923e03e7fca999cc8725ace1d6e1db";
 // The v2 binding tag over output key 0x33+i, that commitment and that blind (validator check c).
-static const char *V_BIND_TAG_V2 = "fe2e473a552eff09dfe5fc59c07d3e42d3f4c08e6f240ab2d6e680b8a6e0bcf9";
+// Regenerated 5 Dec 2026 (type byte 0x03 and the new commitment), see (4).
+static const char *V_BIND_TAG_V2 = "571064786b99837543bf41964cbab969892ae5d6361a3428ce24fe096351cf01";
+
+// ---- spec 2f ---------------------------------------------------------------------------
+// The SLH-DSA-SHA2-256s identity keys, derived from V_PQ_ROOT for (0,0) and (3,9). Never stored
+// (spec 2f §3.2): every BQ spend re-derives them, so if this moves, every BQ output already
+// created becomes unspendable — the same stakes as the ML-DSA identity key above.
+static const char *V_SLH00_PK =
+  "7a0dc2f5638ce3f24095c0ab6a2256f9917ffe1cfbd022f754998fb6ee327cc846f51f9f5e1806e35df7771d504afb987dd410e2f11b389d50bdbbfaf4a768e1";
+static const char *V_SUB39_SLHPK =
+  "47faafdf8c94d3dbec3b04bb6b4dd8fd74d4cb42f0092915bc0c74441ee2a0f84842fd1f1a664068f573a90ed64605f71fd45a2900aeebde0d4a419d584130c7";
+static const char *V_SUB39_SLHSK_KECCAK = "09972e71804e27a64fc515aa2e170534c13a863d687e445537d5294c84fe895d";
+// What liboqs' SLH-DSA-SHA2-256s keygen reads from the randombytes hook: one call, 96 bytes.
+static const size_t V_SLH_KEYGEN_RNG_CALLS = 1;
+static const size_t V_SLH_KEYGEN_RNG_BYTES = 96;
 
 // ---------------------------------------------------------------------------------------
 
@@ -230,6 +264,15 @@ static bool test_account_vector()
   ok &= eq("ML-KEM-1024 public key (first 16 bytes)", hexs(k.pq_keys->kyber_pk, 16), V_MLKEM_PK_HEAD16);
   ok &= eq("ML-DSA-87 public key (first 16 bytes)",  hexs(k.pq_dilithium->dilithium_pk, 16), V_MLDSA_PK_HEAD16);
 
+  // spec 2f: the (0,0) SLH-DSA key the address commitment covers
+  pq_slh_keys slh00{};
+  if (!generate_pq_slh_keys(k, subaddress_index{0, 0}, slh00)) { printf("FAIL: generate_pq_slh_keys (0,0)\n"); return false; }
+  ok &= eq("SLH-DSA-SHA2-256s public key of (0,0)", hexs(slh00.slh_pk, SLH_DSA_256S_PUBLIC_KEY_BYTES), V_SLH00_PK);
+  std::array<uint8_t, 32> c00{};
+  if (!compute_pq_auth_commit(k, subaddress_index{0, 0}, c00) || !k.m_account_address.pq_auth_commit
+      || c00 != *k.m_account_address.pq_auth_commit)
+  { printf("FAIL: the primary address commitment is not the (0,0) commitment\n"); ok = false; }
+
   if (ok)
     printf("PASS: account vector — the two seeds still derive the same BQ address and the same ML-KEM/ML-DSA keys\n");
   return ok;
@@ -256,8 +299,20 @@ static bool test_auth_vector()
   ok &= eq("BQ subaddress (3,9) ML-DSA-87 identity secret key",
            keccak_hex(id.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES), V_SUB39_IDSK_KECCAK);
 
+  pq_slh_keys slh{};
+  if (!generate_pq_slh_keys(acc.get_keys(), idx, slh)) { printf("FAIL: generate_pq_slh_keys (3,9)\n"); return false; }
+  ok &= eq("BQ subaddress (3,9) SLH-DSA-SHA2-256s public key", hexs(slh.slh_pk, SLH_DSA_256S_PUBLIC_KEY_BYTES), V_SUB39_SLHPK);
+  ok &= eq("BQ subaddress (3,9) SLH-DSA-SHA2-256s secret key", keccak_hex(slh.slh_sk, SLH_DSA_256S_SECRET_KEY_BYTES), V_SUB39_SLHSK_KECCAK);
+  // the derivation is per index: (3,9) must not be (0,0)'s key, nor (9,3)'s
+  pq_slh_keys slh00{}, slh93{};
+  if (!generate_pq_slh_keys(acc.get_keys(), {0, 0}, slh00) || !generate_pq_slh_keys(acc.get_keys(), {9, 3}, slh93)
+      || !memcmp(slh.slh_pk, slh00.slh_pk, SLH_DSA_256S_PUBLIC_KEY_BYTES) || !memcmp(slh.slh_pk, slh93.slh_pk, SLH_DSA_256S_PUBLIC_KEY_BYTES))
+  { printf("FAIL: SLH-DSA subaddress keys are not separated by index\n"); ok = false; }
+
   uint8_t commit[32];
-  pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA87, id.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit);
+  if (!pqc_compute_auth_commit(PQ_AUTH_TYPE_MLDSA87_SLHDSA256S, id.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES,
+                               slh.slh_pk, SLH_DSA_256S_PUBLIC_KEY_BYTES, commit))
+  { printf("FAIL: pqc_compute_auth_commit\n"); return false; }
   ok &= eq("authorisation commitment of BQ subaddress (3,9)", hexs(commit, 32), V_SUB39_AUTH_COMMIT);
   // and the account helper must agree with the primitive
   std::array<uint8_t, 32> commit2{};
@@ -273,11 +328,11 @@ static bool test_auth_vector()
   crypto::public_key P;
   for (int i = 0; i < 32; ++i) ((uint8_t *)P.data)[i] = (uint8_t)(0x33 + i);
   uint8_t tag[32];
-  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87, (const uint8_t *)&P, 32, commit, blind, tag);
+  pqc_compute_bind_tag_v2(PQ_AUTH_TYPE_MLDSA87_SLHDSA256S, (const uint8_t *)&P, 32, commit, blind, tag);
   ok &= eq("binding tag v2 (validator check c)", hexs(tag, 32), V_BIND_TAG_V2);
 
   if (ok)
-    printf("PASS: spec 2e vector — per-subaddress identity key, commitment, blind and v2 binding tag unchanged\n");
+    printf("PASS: spec 2e/2f vector — per-subaddress identity keys (ML-DSA, SLH-DSA), commitment, blind and v2 binding tag unchanged\n");
   return ok;
 }
 
@@ -331,11 +386,40 @@ static bool test_output_vector()
   return ok;
 }
 
+// Spec 2f: how the SLH-DSA-SHA2-256s keygen draws from the randombytes hook. The derived key is a
+// function of the NUMBER of bytes read (squeezing SHAKE256 does not depend on how the reads are
+// split), so a backend that read more or fewer would silently move every BQ identity key.
+// Measured straight on liboqs with a counting hook. MUST run before any pqc_* call: those
+// install the project's own hook once per process and it must not be replaced after that.
+static size_t g_rng_calls = 0, g_rng_bytes = 0;
+static void counting_rng(uint8_t *out, size_t n) { ++g_rng_calls; g_rng_bytes += n; memset(out, 0x42, n); }
+static bool test_slh_keygen_rng_reads()
+{
+  OQS_SIG *sig = OQS_SIG_new(OQS_SIG_alg_slh_dsa_pure_sha2_256s);
+  if (sig == nullptr) { printf("FAIL: liboqs has no SLH-DSA-SHA2-256s\n"); return false; }
+  std::vector<uint8_t> pk(sig->length_public_key), sk(sig->length_secret_key);
+  OQS_randombytes_custom_algorithm(counting_rng);
+  const bool kg = OQS_SIG_keypair(sig, pk.data(), sk.data()) == OQS_SUCCESS;
+  OQS_SIG_free(sig);
+  OQS_MEM_cleanse(sk.data(), sk.size());
+  if (!kg) { printf("FAIL: SLH-DSA keygen under the counting hook\n"); return false; }
+  if (g_rng_calls != V_SLH_KEYGEN_RNG_CALLS || g_rng_bytes != V_SLH_KEYGEN_RNG_BYTES
+      || g_rng_bytes != SLH_DSA_256S_KEYGEN_SEED_BYTES)
+  {
+    printf("FAIL: SLH-DSA-SHA2-256s keygen read pattern changed: expected %zu call(s) / %zu bytes, got %zu / %zu\n",
+           V_SLH_KEYGEN_RNG_CALLS, V_SLH_KEYGEN_RNG_BYTES, g_rng_calls, g_rng_bytes);
+    return false;
+  }
+  printf("PASS: SLH-DSA-SHA2-256s keygen reads %zu bytes from the RNG hook in %zu call\n", g_rng_bytes, g_rng_calls);
+  return true;
+}
+
 int main()
 {
   printf("Frozen against liboqs 0.15.0 AND 0.16.0 — identical on both (current pin 5a1a854b).\n"
          "A failure here means a dependency change moved a derivation that user funds depend on.\n\n");
   bool ok = true;
+  ok &= test_slh_keygen_rng_reads();   // first: see its comment
   ok &= test_raw_seed_vector();
   ok &= test_account_vector();
   ok &= test_auth_vector();

@@ -136,6 +136,9 @@ private:
     virtual void on_unconfirmed_money_received(uint64_t height, const crypto::hash &txid, const cryptonote::transaction& tx, uint64_t amount, const cryptonote::subaddress_index& subaddr_index) {}
     virtual void on_money_spent(uint64_t height, const crypto::hash &txid, const cryptonote::transaction& in_tx, uint64_t amount, const cryptonote::transaction& spend_tx, const cryptonote::subaddress_index& subaddr_index) {}
     virtual void on_skip_transaction(uint64_t height, const crypto::hash &txid, const cryptonote::transaction& tx) {}
+    // Spec 2f §6: about to sign `n_bq_inputs` BQ inputs, ~1.2 s each (SLH-DSA-SHA2-256s), so
+    // the caller can say so rather than look frozen. Once per transaction actually built.
+    virtual void on_pq_signing(size_t n_bq_inputs) {}
     virtual boost::optional<epee::wipeable_string> on_get_password(const char *reason) { return boost::none; }
     // Device callbacks
     virtual void on_device_button_request(uint64_t code) {}
@@ -2092,6 +2095,9 @@ private:
     // the keys are not encrypted in memory (checked on the spend key, which is encrypted and
     // decrypted together with the PQ root and kyber_sk).
     bool pq_secrets_usable() const;
+    // Spec 2f: cryptonote::get_pq_auth_commit through m_pq_auth_commit_cache. Needs usable
+    // secrets for any index but (0,0) the first time; false if the keys cannot be derived.
+    bool get_pq_auth_commit_cached(const cryptonote::subaddress_index &index, std::array<uint8_t, 32> &out) const;
     // HIDERING Phase 5 (HFv16, decision 4): view key only — does any output's selection tag
     // unblind to a fingerprint of ours? The gate for asking the password during a refresh.
     bool pq_tags_match_any(const std::vector<cryptonote::tx_extra_field> &tx_extra_fields, const pq_output_fields &fields) const;
@@ -2245,6 +2251,12 @@ private:
     // (≈17 µs per subaddress), which is what keeps per-subaddress key material out of the files.
     std::unordered_multimap<uint64_t, cryptonote::subaddress_index> m_pq_subaddresses;
     std::unordered_set<cryptonote::subaddress_index> m_pq_subaddress_indices;
+    // Spec 2f §3.2 — the address commitment of each BQ subaddress the wallet has needed so far
+    // (scan check §3.4, change address of a spend). It covers the SLH-DSA key, whose keygen takes
+    // ~75 ms, so it is computed once per subaddress and session, never for the whole lookahead
+    // table. In-memory only, a pure function of pq_root and the index; cleared with the tables.
+    mutable std::unordered_map<cryptonote::subaddress_index, std::array<uint8_t, 32>> m_pq_auth_commit_cache;
+    mutable boost::mutex m_pq_auth_commit_cache_mutex;
     // Spec 2e §4.1 (T2) — BQ subaddresses whose authorisation key has been, or is about to be,
     // revealed by a spend. Because that key is constant per subaddress, everything sharing a
     // subaddress shares a linkage set; these must never be handed out again, never be reused as

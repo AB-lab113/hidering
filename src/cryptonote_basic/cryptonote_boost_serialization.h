@@ -169,7 +169,7 @@ namespace boost
     a & x.owner_sig;
     a & x.auth_type;
     a & x.auth_blind;
-    a & reinterpret_cast<char (&)[sizeof(crypto::pqc::pq_tx_sig)]>(x.auth);
+    a & reinterpret_cast<char (&)[sizeof(crypto::pqc::pq_input_auth)]>(*x.auth);
   }
 
   template <class Archive>

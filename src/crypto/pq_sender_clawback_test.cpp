@@ -104,8 +104,9 @@ namespace
     return {{k.m_account_address.m_spend_public_key, {0, 0}}};
   }
 
-  // The message both per-input signatures sign: the prefix hash with every PQ input signature —
-  // auth.sig AND owner_sig — zeroed. Exactly what Blockchain::check_tx_inputs reconstructs.
+  // The message the per-input signatures sign: the prefix hash with every PQ input signature —
+  // mldsa_sig, slh_sig AND owner_sig — zeroed. Exactly what Blockchain::check_tx_inputs
+  // reconstructs (spec 2f §5).
   // Spec 2e: no tx_extra truncation any more — the account-level 0x06 field is gone.
   crypto::hash pq_input_message(transaction tx)
   {
@@ -113,7 +114,8 @@ namespace
       if (in.type() == typeid(txin_to_key_pq))
       {
         txin_to_key_pq &p = boost::get<txin_to_key_pq>(in);
-        memset(p.auth.sig, 0, ML_DSA_87_SIGNATURE_BYTES);
+        memset(p.auth->mldsa_sig, 0, sizeof(p.auth->mldsa_sig));
+        memset(p.auth->slh_sig, 0, sizeof(p.auth->slh_sig));
         memset(&p.owner_sig, 0, sizeof(p.owner_sig));
       }
     return get_transaction_prefix_hash(tx);
@@ -142,10 +144,11 @@ namespace
 
   struct verdict
   {
-    bool b = false, b2 = false, c = false, d = false, d2 = false, e = false;
-    bool all() const { return b && b2 && c && d && d2 && e; }
-    bool all_but_d2() const { return b && b2 && c && d && e; }
-    bool all_but_c() const { return b && b2 && d && d2 && e; }
+    // dp is check (d'), spec 2f: the SLH-DSA-SHA2-256s signature.
+    bool b = false, b2 = false, c = false, d = false, dp = false, d2 = false, e = false;
+    bool all() const { return b && b2 && c && d && dp && d2 && e; }
+    bool all_but_d2() const { return b && b2 && c && d && dp && e; }
+    bool all_but_c() const { return b && b2 && d && dp && d2 && e; }
   };
 
   // Validator checks for one input of `spend`, which spends `out`.
@@ -164,16 +167,19 @@ namespace
     v.b2 = out.C == rct::commit(in.amount, in.mask);
     // (c) — the C-1 binding: the revealed authorisation key must open the commitment the
     // creator of the output bound to it, under the per-output blind the spender reveals.
-    if (in.auth_type == PQ_AUTH_TYPE_MLDSA87)
+    uint8_t commit[32], expect[32];
+    if (pqc_compute_auth_commit(in.auth_type, in.auth->mldsa_pk, sizeof(in.auth->mldsa_pk),
+                                in.auth->slh_pk, sizeof(in.auth->slh_pk), commit))
     {
-      uint8_t commit[32], expect[32];
-      pqc_compute_auth_commit(in.auth_type, in.auth.pk, ML_DSA_87_PUBLIC_KEY_BYTES, commit);
       pqc_compute_bind_tag_v2(in.auth_type, (const uint8_t *)&in.real_output_key, 32,
                               commit, (const uint8_t *)&in.auth_blind, expect);
       v.c = !memcmp(expect, &out.bind_tag, 32);
     }
     const crypto::hash msg = pq_input_message(spend);
-    v.d = pqc_tx_verify((const uint8_t *)&msg, sizeof(msg), in.auth);
+    v.d = pqc_mldsa87_verify((const uint8_t *)&msg, sizeof(msg), in.auth->mldsa_pk, sizeof(in.auth->mldsa_pk),
+                             in.auth->mldsa_sig, sizeof(in.auth->mldsa_sig));
+    v.dp = pqc_slh256s_verify((const uint8_t *)&msg, sizeof(msg), in.auth->slh_pk, sizeof(in.auth->slh_pk),
+                              in.auth->slh_sig, sizeof(in.auth->slh_sig));
     v.d2 = crypto::check_signature(msg, in.real_output_key, in.owner_sig);
     if (spend.rct_signatures.type != rct::RCTTypeNull)
     {
@@ -193,8 +199,8 @@ namespace
   {
     auto a = [](bool x) { return x ? "accepted" : "REJECTED"; };
     printf("  %s:\n", who);
-    printf("    (b) %s  (b2) %s  (c) %s  (d) %s  (d2) %s  (e) %s\n",
-           a(v.b), a(v.b2), a(v.c), a(v.d), a(v.d2), a(v.e));
+    printf("    (b) %s  (b2) %s  (c) %s  (d) %s  (d') %s  (d2) %s  (e) %s\n",
+           a(v.b), a(v.b2), a(v.c), a(v.d), a(v.dp), a(v.d2), a(v.e));
   }
 }
 
@@ -264,6 +270,42 @@ int main()
         const verdict v = validate(honest, n, chain_view(pay, oi));
         print(oi == i ? "input spending the primary-address output" : "input spending the subaddress output", v);
         if (!v.all()) { printf("FAIL: a legitimate BQ spend is rejected\n"); ok = false; }
+      }
+
+      // --- 1c. Spec 2f §5: BOTH signatures are required, and both keys are bound. ------------
+      // Each tamper below leaves every other check passing, so the verdict isolates one rule.
+      const txin_to_key_pq &in0 = boost::get<txin_to_key_pq>(honest.vin[0]);
+      const chain_output out0 = chain_view(pay, in0.spent_output_index - 4242);
+      {
+        transaction only_slh = honest;   // ML-DSA signature broken, SLH-DSA one intact
+        boost::get<txin_to_key_pq>(only_slh.vin[0]).auth->mldsa_sig[7] ^= 0x01;
+        const verdict v = validate(only_slh, 0, out0);
+        print("same spend, ML-DSA-87 signature broken (only SLH-DSA valid)", v);
+        if (v.all() || v.d || !v.dp || !v.c || !v.d2) { printf("FAIL: spec 2f — a spend with only the SLH-DSA signature valid is not rejected by (d) alone\n"); ok = false; }
+      }
+      {
+        transaction only_mldsa = honest; // SLH-DSA signature broken, ML-DSA one intact
+        boost::get<txin_to_key_pq>(only_mldsa.vin[0]).auth->slh_sig[SLH_DSA_256S_SIGNATURE_BYTES - 1] ^= 0x80;
+        const verdict v = validate(only_mldsa, 0, out0);
+        print("same spend, SLH-DSA signature broken (only ML-DSA-87 valid)", v);
+        if (v.all() || v.dp || !v.d || !v.c || !v.d2) { printf("FAIL: spec 2f — a spend with only the ML-DSA signature valid is not rejected by (d') alone\n"); ok = false; }
+      }
+      {
+        // The SLH-DSA key of ANOTHER subaddress of the same wallet, with a valid signature by
+        // that key: the commitment no longer opens, (c) rejects. (The swap changes the signed
+        // message, so the old (d) and (d2) signatures fail too; the validator stops at (c),
+        // the first rule it checks, and (d') shows the swapped key's own signature is valid.)
+        transaction swapped = honest;
+        txin_to_key_pq &sin = boost::get<txin_to_key_pq>(swapped.vin[0]);
+        pq_slh_keys other{};
+        const bool got = generate_pq_slh_keys(vk, subaddress_index{7, 7}, other);
+        memcpy(sin.auth->slh_pk, other.slh_pk, sizeof(sin.auth->slh_pk));
+        const crypto::hash m = pq_input_message(swapped);
+        const bool signed_ok = got && pqc_slh256s_sign((const uint8_t *)&m, sizeof(m), other.slh_sk, sizeof(other.slh_sk), sin.auth->slh_sig);
+        memwipe(&other, sizeof(other));
+        const verdict v = validate(swapped, 0, out0);
+        print("same spend, SLH-DSA key of another subaddress (validly signed by it)", v);
+        if (!signed_ok || v.c || v.all() || !v.dp) { printf("FAIL: spec 2f — another subaddress' SLH-DSA key is not rejected by (c)\n"); ok = false; }
       }
     }
   }
@@ -353,13 +395,19 @@ int main()
     in.spent_output_index = 4242;
     in.real_output_key = out.P;
     in.mask = sender_mask;
-    // Spec 2e: the best the sender can do is present ITS OWN authorisation key — it has no
+    // Spec 2e/2f: the best the sender can do is present ITS OWN authorisation keys — it has no
     // preimage of the victim's commitment. It fills the blind correctly (it has ss).
     pq_public_key dpk; pq_secret_key dsk;
     pqc_keygen(dpk, dsk);
-    in.auth_type = PQ_AUTH_TYPE_MLDSA87;
+    pq_slh_keys slh_att{};
+    {
+      const crypto::secret_key att_root = generate_pq_root_secret();
+      pqc_slh_keygen_subaddress((const uint8_t *)&att_root, sizeof(att_root), 0, 0, slh_att);
+    }
+    in.auth_type = PQ_AUTH_TYPE_MLDSA87_SLHDSA256S;
     pqc_compute_auth_blind(ss, i, (uint8_t *)&in.auth_blind);
-    memcpy(in.auth.pk, dpk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES);
+    memcpy(in.auth->mldsa_pk, dpk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES);
+    memcpy(in.auth->slh_pk, slh_att.slh_pk, SLH_DSA_256S_PUBLIC_KEY_BYTES);
     forged.vin.push_back(in);
     tx_out o{};
     o.amount = 5 * HRG - HRG / 100;
@@ -371,9 +419,9 @@ int main()
     forged.rct_signatures.type = rct::RCTTypeNull;
 
     const crypto::hash msg = get_transaction_prefix_hash(forged);   // sigs zero
-    pq_tx_sig s;
-    pqc_tx_sign((const uint8_t *)&msg, sizeof(msg), dsk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
-                dpk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, s);
+    std::vector<uint8_t> s_mldsa(ML_DSA_87_SIGNATURE_BYTES), s_slh(SLH_DSA_256S_SIGNATURE_BYTES);
+    pqc_mldsa87_sign((const uint8_t *)&msg, sizeof(msg), dsk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES, s_mldsa.data());
+    pqc_slh256s_sign((const uint8_t *)&msg, sizeof(msg), slh_att.slh_sk, SLH_DSA_256S_SECRET_KEY_BYTES, s_slh.data());
     crypto::secret_key hs, t_tweak, x_guess;
     crypto::derivation_to_scalar(d_sender, i, hs);
     derive_bq_output_tweak(ss, i, t_tweak);
@@ -383,7 +431,8 @@ int main()
     crypto::signature owner;
     crypto::generate_signature(msg, x_guess_pub, x_guess, owner);
     txin_to_key_pq &fin = boost::get<txin_to_key_pq>(forged.vin[0]);
-    memcpy(fin.auth.sig, s.sig, ML_DSA_87_SIGNATURE_BYTES);
+    memcpy(fin.auth->mldsa_sig, s_mldsa.data(), ML_DSA_87_SIGNATURE_BYTES);
+    memcpy(fin.auth->slh_sig, s_slh.data(), SLH_DSA_256S_SIGNATURE_BYTES);
     fin.owner_sig = owner;
 
     const verdict v = validate(forged, 0, out);
@@ -396,10 +445,10 @@ int main()
     { printf("FAIL: spec 2e — the sender opened the victim's authorisation commitment\n"); ok = false; }
     if (v.d2)
     { printf("FAIL: CRIT-3 — the sender produced a valid owner signature\n"); ok = false; }
-    if (!v.b || !v.b2 || !v.d || !v.e)
-    { printf("FAIL: test setup — the forgery should still pass (b)(b2)(d)(e)\n"); ok = false; }
-    if (!v.all() && !v.c && !v.d2 && v.b && v.b2 && v.d && v.e)
-      printf("PASS: the sender's spend passes (b)(b2)(d)(e) and is rejected by BOTH (c) and (d2)\n");
+    if (!v.b || !v.b2 || !v.d || !v.dp || !v.e)
+    { printf("FAIL: test setup — the forgery should still pass (b)(b2)(d)(d')(e)\n"); ok = false; }
+    if (!v.all() && !v.c && !v.d2 && v.b && v.b2 && v.d && v.dp && v.e)
+      printf("PASS: the sender's spend passes (b)(b2)(d)(d')(e) and is rejected by BOTH (c) and (d2)\n");
 
     // ---- 3b. THE QUANTUM SENDER (spec 2e §3.3) ------------------------------------------
     // Hand the attacker the one-time secret x' outright — that is exactly what Shor on the
@@ -421,12 +470,11 @@ int main()
         transaction q = forged;
         txin_to_key_pq &qin = boost::get<txin_to_key_pq>(q.vin[0]);
         memset(&qin.owner_sig, 0, sizeof(qin.owner_sig));
-        memset(qin.auth.sig, 0, ML_DSA_87_SIGNATURE_BYTES);
+        memset(qin.auth->mldsa_sig, 0, ML_DSA_87_SIGNATURE_BYTES);
+        memset(qin.auth->slh_sig, 0, SLH_DSA_256S_SIGNATURE_BYTES);
         const crypto::hash qmsg = get_transaction_prefix_hash(q);
-        pq_tx_sig qs;
-        pqc_tx_sign((const uint8_t *)&qmsg, sizeof(qmsg), dsk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES,
-                    dpk.dilithium_pk, ML_DSA_87_PUBLIC_KEY_BYTES, qs);
-        memcpy(qin.auth.sig, qs.sig, ML_DSA_87_SIGNATURE_BYTES);
+        pqc_mldsa87_sign((const uint8_t *)&qmsg, sizeof(qmsg), dsk.dilithium_sk, ML_DSA_87_SECRET_KEY_BYTES, qin.auth->mldsa_sig);
+        pqc_slh256s_sign((const uint8_t *)&qmsg, sizeof(qmsg), slh_att.slh_sk, SLH_DSA_256S_SECRET_KEY_BYTES, qin.auth->slh_sig);
         crypto::generate_signature(qmsg, out.P, x_real, qin.owner_sig);
         const verdict qv = validate(q, 0, out);
         print("QUANTUM sender: holds ss AND the one-time secret x' (as if by Shor)", qv);
@@ -435,7 +483,7 @@ int main()
         if (qv.c || qv.all())
         { printf("FAIL: spec 2e — a quantum sender still spends the victim's BQ output\n"); ok = false; }
         if (qv.d2 && !qv.c && qv.all_but_c())
-          printf("PASS: the quantum sender satisfies (b)(b2)(d)(d2)(e) — everything Shor buys it —\n"
+          printf("PASS: the quantum sender satisfies (b)(b2)(d)(d')(d2)(e) — everything Shor buys it —\n"
                  "      and is rejected by (c) alone: the CRIT-3 residual is closed\n");
       }
     }
