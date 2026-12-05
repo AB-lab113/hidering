@@ -275,6 +275,13 @@ namespace cryptonote
     bool store(const std::string& file_path);
 
     void forget_spend_key();
+    // Watch-only / background key files (decision A, 5 Dec 2026): drop every post-quantum
+    // secret — the PQ root, the ML-KEM and ML-DSA secret keys — and the BQ fields of the address.
+    // A watch-only or background wallet cannot detect BQ outputs anyway (wallet2::
+    // pq_secrets_usable needs the spend key), but the root is the last barrier against a quantum
+    // adversary who has recovered a BQ output's one-time key: it must not sit in a file meant
+    // to be handed to a less trusted machine.
+    void forget_pq_keys();
     void set_spend_key(const crypto::secret_key& spend_secret_key);
     const std::vector<crypto::secret_key> &get_multisig_keys() const { return m_keys.m_multisig_keys; }
 

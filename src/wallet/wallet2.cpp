@@ -5349,6 +5349,11 @@ boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const crypt
 
   if (watch_only || background_keys_file)
     account.forget_spend_key();
+  // Decision A (5 Dec 2026): these files never carry the post-quantum secrets either. See
+  // account_base::forget_pq_keys. A wallet that is itself watch-only or background holds none
+  // (load_keys_buf drops them), so rewriting its own keys file cannot bring them back.
+  if (watch_only || background_keys_file || m_watch_only || m_is_background_wallet)
+    account.forget_pq_keys();
 
   account.encrypt_keys(key);
 
@@ -6102,6 +6107,19 @@ bool wallet2::load_keys_buf(const std::string& keys_buf, const epee::wipeable_st
   if (!m_watch_only && !m_multisig && hwdev.device_protocol() != hw::device::PROTOCOL_COLD && !m_is_background_wallet)
     r = r && hwdev.verify_keys(keys.m_spend_secret_key, keys.m_account_address.m_spend_public_key);
   THROW_WALLET_EXCEPTION_IF(!r, error::wallet_files_doesnt_correspond, m_keys_file, m_wallet_file);
+
+  // Decision A (5 Dec 2026): a watch-only or background wallet holds no post-quantum secret.
+  // Files written by earlier builds still carry them (get_keys_file_data only dropped the spend
+  // key); ignore them here, before anything below can use them, and say so. They stay on disk
+  // until the file is recreated.
+  if (r && (m_watch_only || m_is_background_wallet)
+      && (keys.pq_keys || keys.pq_dilithium || keys.pq_root || keys.m_account_address.is_pq()))
+  {
+    MWARNING("This " << (m_watch_only ? "watch-only" : "background") << " keys file still contains the "
+             "post-quantum (BQ) secret keys of the wallet; they are ignored. Recreate the file with "
+             "this build to remove them from disk.");
+    m_account.forget_pq_keys();
+  }
 
   // HIDERING Phase 5 (audit CRIT-4 / decision R2a): a BQ wallet written before the root was
   // split out has pq_keys but no pq_root, so every BQ key it holds hangs off the spend key —
@@ -7555,6 +7573,7 @@ void wallet2::process_background_cache_on_open()
 
     cryptonote::account_base account = m_account;
     account.forget_spend_key();
+    account.forget_pq_keys(); // decision A: the background instance never needs them
     background_w2->m_account = account;
 
     // Load background cache from file

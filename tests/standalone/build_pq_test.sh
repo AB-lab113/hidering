@@ -25,7 +25,7 @@
 #
 # LINKING
 # Two library sets. Most tests need only the crypto set; those that drive wallet2 (cold-sign,
-# subaddress, clawback, root-restore, auth-binding) need libwallet and its dependency closure.
+# subaddress, clawback, root-restore, auth-binding, watch-only) need libwallet and its dependency closure.
 # The script picks by test name and falls back to the full set if the crypto link fails, which
 # is what the hand recipe did in practice.
 set -euo pipefail
@@ -33,7 +33,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO"
 
-WALLET_LINKED="pq_coldsign_v4_test pq_subaddress_test pq_sender_clawback_test pq_root_restore_test pq_auth_binding_test"
+WALLET_LINKED="pq_coldsign_v4_test pq_subaddress_test pq_sender_clawback_test pq_root_restore_test pq_auth_binding_test pq_watchonly_test"
 
 if [ "${1:-}" = "--list" ]; then
   for f in src/crypto/pq*_test.cpp; do

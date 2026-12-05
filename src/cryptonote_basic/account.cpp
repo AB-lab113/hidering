@@ -192,6 +192,30 @@ DISABLE_VS_WARNINGS(4244 4345)
     m_keys.m_multisig_keys.clear();
   }
   //-----------------------------------------------------------------
+  void account_base::forget_pq_keys()
+  {
+    if (m_keys.pq_keys)
+    {
+      crypto::pqc::pq_stealth_keys &k = *m_keys.pq_keys;
+      memwipe(&k, sizeof(k));
+    }
+    if (m_keys.pq_dilithium)
+    {
+      crypto::pqc::pq_dilithium_keys &k = *m_keys.pq_dilithium;
+      memwipe(&k, sizeof(k));
+    }
+    m_keys.pq_keys = boost::none;
+    m_keys.pq_dilithium = boost::none;
+    m_keys.pq_root = boost::none;        // crypto::secret_key scrubs itself
+    // Nothing post-quantum is left in the key stream, so no legacy skip applies either.
+    m_keys.m_legacy_pq_kem_skip = 0;
+    m_keys.m_legacy_pq_dsa_skip = 0;
+    // The address goes back to classic: is_pq() false, no BQ address to render.
+    m_keys.m_account_address.pq_kyber_pk = boost::none;
+    m_keys.m_account_address.pq_auth_commit = boost::none;
+    m_keys.m_account_address.pq_auth_ver = 0;
+  }
+  //-----------------------------------------------------------------
   void account_base::set_spend_key(const crypto::secret_key& spend_secret_key)
   {
     // make sure derived spend public key matches saved public spend key

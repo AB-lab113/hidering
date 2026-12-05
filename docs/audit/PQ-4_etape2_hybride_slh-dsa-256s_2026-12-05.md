@@ -170,16 +170,9 @@ doublé. Le wallet, lui, payait déjà le niveau le plus bas par défaut.
 - ⚠ **Une dépense BQ reste transparente** (livre blanc §6.2).
 - **Scan d'une restauration** : un wallet BQ restauré paie ≈ 75 ms par sous-adresse ayant reçu
   au moins une sortie BQ (le change de chaque dépense BQ va sur une sous-adresse neuve).
-- ⚠ **Constat hors périmètre, antérieur à cette étape (à trancher)** : un fichier de clés
-  « watch-only » ou « background » d'un wallet BQ garde la racine PQ, `kyber_sk` et
-  `dilithium_sk` : `get_keys_file_data` n'appelle que `forget_spend_key`, qui efface la clé de
-  dépense Ed25519 et rien d'autre. Classiquement, ce fichier ne permet toujours pas de dépenser
-  (la signature (d2) exige la clé de dépense). Mais face à un attaquant quantique, qui obtient la
-  clé à usage unique x' par Shor, la racine PQ est la seule protection qui reste (spec 2e §3.3) :
-  la donner dans un fichier watch-only ramène la sécurité post-quantique au secret de ce fichier.
-  Correction possible : retirer `pq_root` et `dilithium_sk` de ces fichiers ; à décider, car un
-  watch-only ne pourrait alors scanner que l'adresse BQ principale (les clés ML-KEM des
-  sous-adresses dérivent de la racine).
+- ✅ **Constat antérieur à cette étape, corrigé à part le 5 déc. 2026** (décision A d'Ab,
+  commit suivant) : les fichiers de clés « watch-only » et « background » d'un wallet BQ ne
+  contiennent plus la racine PQ ni les clés secrètes ML-KEM et ML-DSA. Voir §9.
 
 ## 8. Reste à faire
 
@@ -188,3 +181,52 @@ doublé. Le wallet, lui, payait déjà le niveau le plus bas par défaut.
 - Mesures sur serveur : vérification d'une transaction BQ pleine, et signature sur la plus
   petite machine qu'on veut supporter.
 - Contrôle des vecteurs figés sur ARM64 (macOS) par la CI, au push.
+
+## 9. Fichiers watch-only et background (décision A, 5 déc. 2026)
+
+**Constat.** `get_keys_file_data` n'effaçait que la clé de dépense Ed25519 des fichiers
+« watch-only » et « background ». Ces fichiers gardaient la racine PQ, `kyber_sk` et
+`dilithium_sk`.
+
+- Classiquement, cela ne permettait pas de dépenser : la signature (d2) exige la clé de dépense.
+- Face à un attaquant quantique, en revanche, la racine est la dernière barrière. Il obtient la
+  clé à usage unique x' par Shor (spec 2e §3.3), et la racine suffit ensuite à produire les
+  signatures (c), (d) et (d').
+- Ces fichiers sont justement faits pour être confiés à une machine moins sûre.
+
+**Ces secrets n'y servaient à rien.** Un wallet watch-only ou background ne détecte pas les
+sorties BQ. `pq_secrets_usable()` vérifie la clé de dépense, et `unlock_keys_for_pq_scan` refuse
+le mode watch-only et la synchro background. *(Une première version de la §7 disait à tort
+qu'un watch-only perdrait la surveillance des sous-adresses BQ.)*
+
+**Correction :**
+
+- `account_base::forget_pq_keys()` efface la racine, les clés ML-KEM et ML-DSA, et les champs BQ
+  de l'adresse.
+- `get_keys_file_data` l'appelle pour les fichiers watch-only et background, et pour tout wallet
+  qui est lui-même watch-only ou background.
+- La copie de compte de l'instance background l'appelle aussi.
+- Au chargement, un wallet watch-only ou background issu d'un fichier plus ancien ignore ces
+  secrets et le signale ; ils restent sur le disque jusqu'à ce que le fichier soit recréé.
+
+Un watch-only se comporte désormais comme un watch-only classique : même adresse B..., même clé
+de vue, pas d'adresse BQ.
+
+**Non traité ici.** Pendant une synchro en arrière-plan dans le même processus,
+`start_background_sync` efface la clé de dépense de la mémoire mais pas les secrets PQ. C'est de
+la mémoire de processus, pas un fichier remis à un tiers. `stop_background_sync` ne sait
+d'ailleurs restaurer que la clé de dépense.
+
+**Test** `pq_watchonly_test` (nouveau, lié au wallet) : 5 contrôles.
+
+- Fichier watch-only déchiffré à la main : pas de racine, pas de clé ML-KEM ni ML-DSA.
+- Fichier background déchiffré de même : idem.
+- Chargement du watch-only : même adresse B... et même clé de vue, pas de BQ.
+- Faux fichier watch-only « ancien », qui contient encore les secrets : ils sont ignorés au
+  chargement.
+- Témoin : le wallet complet se recharge avec sa racine et la même adresse BQ.
+
+**Sans le correctif, ce test échoue sur les 4 premiers contrôles** : les deux fichiers
+contenaient bien la racine, la clé ML-KEM et la clé ML-DSA. Cela prouve à la fois le défaut et
+le test.
+
