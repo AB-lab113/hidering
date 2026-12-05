@@ -49,9 +49,11 @@ using namespace epee;
 static const char *DEFAULT_DNS_PUBLIC_ADDR[] =
 {
   // Quad9 first: it propagates RRSIG/NSEC over TCP (required by libunbound's
-  // forward+validate mode below). Some of the privacy-leaning NGO resolvers
-  // that follow strip DNSSEC records, which makes libunbound mark every
-  // answer SERVFAIL/bogus and breaks seed bootstrap.
+  // forward+validate mode below). In May 2026 some of the privacy-leaning NGO
+  // resolvers that follow were seen stripping DNSSEC records. Measured again on
+  // 5 Dec 2026 from one home network (docs/audit/M-6b): every resolver below
+  // that answered relayed RRSIG/NSEC, and Quad9 did not answer from that
+  // network; libunbound then used the next forwarders.
   "9.9.9.9",            // Quad9 (Switzerland)
   "149.112.112.112",    // Quad9 secondary
   "194.150.168.168",    // CCC (Germany)
@@ -258,11 +260,13 @@ DNSResolver::DNSResolver() : m_data(new DNSResolverData())
       ub_ctx_set_fwd(m_data->m_ub_context, string_copy(ip.c_str()));
     ub_ctx_set_option(m_data->m_ub_context, string_copy("do-udp:"), string_copy("no"));
     ub_ctx_set_option(m_data->m_ub_context, string_copy("do-tcp:"), string_copy("yes"));
-    // Forwarders that don't relay RRSIG/NSEC would otherwise cause every
-    // unsigned-zone lookup (e.g. hidering.org) to come back as bogus and be
-    // treated as NXDOMAIN. Permissive mode still flags bogus to the caller
-    // via dnssec_valid=false but does not drop the record.
-    ub_ctx_set_option(m_data->m_ub_context, string_copy("val-permissive-mode:"), string_copy("yes"));
+    // HIDERING M-6b (5 Dec 2026): no "val-permissive-mode" here. In that mode
+    // libunbound turns a bogus answer (broken DNSSEC signature) into
+    // "indeterminate": get_record() then reported dnssec_available=false, a
+    // forged answer looked like an unsigned zone, and the seed check in
+    // net_node.inl (drop when available && !valid) never fired. Without it, a
+    // bogus answer comes back flagged bogus and is dropped by that check, while
+    // unsigned zones still resolve (insecure). See docs/audit/M-6b.
   }
   else {
     // look for "/etc/resolv.conf" and "/etc/hosts" or platform equivalent
@@ -292,9 +296,7 @@ DNSResolver::DNSResolver() : m_data(new DNSResolverData())
       ub_ctx_set_fwd(m_data->m_ub_context, string_copy(ip));
     ub_ctx_set_option(m_data->m_ub_context, string_copy("do-udp:"), string_copy("no"));
     ub_ctx_set_option(m_data->m_ub_context, string_copy("do-tcp:"), string_copy("yes"));
-    // Same reason as the use_dns_public branch: don't turn an "insecure"
-    // zone into NXDOMAIN just because the forwarder didn't ship RRSIGs.
-    ub_ctx_set_option(m_data->m_ub_context, string_copy("val-permissive-mode:"), string_copy("yes"));
+    // No "val-permissive-mode": same reason as the use_dns_public branch (M-6b).
   }
 }
 

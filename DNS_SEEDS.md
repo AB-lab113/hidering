@@ -2,9 +2,9 @@
 
 The HIDERING daemon discovers initial mainnet peers by resolving a fixed
 list of hostnames (compiled into the binary) to A records, then connecting
-to the returned IPs on the P2P port `19740`. No IP literal is hardcoded
-in the binary, so seed re-scheduling on Flux only requires a DNS update,
-never a release.
+to the returned IPs on the P2P port `19740`. Since 5 Dec 2026 (M-6b) the
+binary also carries two fallback IPs, which it adds next to the DNS
+answers (see "IP fallback in the binary" below).
 
 ## Hostnames the daemon queries
 
@@ -57,11 +57,14 @@ new clients pointing at a dead IP for longer than needed.
 
 ### DNSSEC
 
-Not required by the daemon (`get_ipv4` reads the result regardless of
-`dnssec_valid`), but recommended because the rest of HIDERING already
-goes through DNSSEC-validating resolvers (see `src/common/dns_utils.cpp`,
-commit `aaebbec00`). Enable DNSSEC on `hidering.org` if the registrar
-supports it; do not gate seed bootstrap on it.
+`hidering.org` is DNSSEC-signed (DS published June 2026). Since M-6
+(June 2026) the daemon drops a seed answer whose signature is bogus
+(`avail && !valid` in `net_node.inl`). That check only works since M-6b
+(5 Dec 2026), which removed libunbound's `val-permissive-mode` from
+`src/common/dns_utils.cpp`: in that mode a bogus answer was reported as
+"no DNSSEC" and accepted. Unsigned zones still resolve. Keep the zone
+signed: an expired or broken signature now makes the seeds unusable
+through DNS, and new nodes then fall back to the IPs below.
 
 ## Operations runbook
 
@@ -99,19 +102,25 @@ dig +short seed2.hidering.org seed3.hidering.org seed4.hidering.org
 Anything that resolves becomes a bootstrap peer. Anything that doesn't
 is logged at `MWARNING` level and skipped — non-fatal.
 
-## Why no IP fallback in the binary
+## IP fallback in the binary
 
-`net_node.inl::get_ip_seed_nodes()` returns an empty set for mainnet on
-purpose. The previous hardcoded `149.154.177.90:19740` aged out the
-moment Flux moved the app, leaving fresh clients with a dead pointer
-that ships in every release until the next rebuild. Driving bootstrap
-through DNS means an IP rotation is a single registrar update, not a
-release cycle.
+Until 5 Dec 2026 `net_node.inl::get_ip_seed_nodes()` returned an empty
+set for mainnet: the seeds ran on Flux, and a hardcoded
+`149.154.177.90:19740` had aged out the moment Flux moved the app.
 
-If DNS resolution fails entirely *and* the user has no `--seed-node`
-flag *and* the daemon has no cached white/gray peers from a prior run,
-bootstrap fails — that is the explicit trade-off. Document the
-`--seed-node` escape hatch in the user-facing README before mainnet.
+Since M-6b it returns seed1 and seed2 as resolved on 5 Dec 2026
+(`135.125.243.137:19740`, `207.180.211.96:19740`). The seeds now run on
+fixed VPS, and a forged DNS answer, now dropped, must not leave a fresh
+node without any seed. The daemon adds them when DNS yields fewer than
+`MIN_WANTED_SEED_NODES` (12) seeds, so in practice always, next to the
+DNS answers (duplicates are dropped); it also tries them when no seed
+peer answers. If a seed host moves, update both the A record and these
+literals (the literals change only with a release): until then, nodes
+keep trying the old address too.
+
+If DNS fails, the fallback hosts are down, the user gave no
+`--seed-node` and the daemon has no cached peers from a prior run,
+bootstrap still fails.
 
 ## Automation hint (optional)
 

@@ -741,9 +741,17 @@ namespace nodetool
     }
     else
     {
-      // No IPv4 fallback: mainnet seeds are dynamic (Flux re-schedules) and
-      // resolved via DNS in m_seed_nodes_list. Pinning a literal here ages
-      // out the moment Flux reschedules the seed onto a different host.
+      // HIDERING M-6b (5 Dec 2026): fallback seeds. get_seed_nodes() adds them
+      // when DNS yields fewer than MIN_WANTED_SEED_NODES (12) seeds, which with
+      // our 2-4 seed hostnames means in practice always, next to the DNS
+      // answers (the set drops duplicates); they are also tried when no seed
+      // peer answers. They keep a fresh node bootstrapping when no resolver is
+      // reachable, or when an answer is dropped because its DNSSEC signature is
+      // bogus. The seeds now run on fixed VPS (the old reason for having no
+      // literal here, Flux moving the seed host, no longer applies). Addresses
+      // as resolved on 5 Dec 2026; update them, in a release, if a host moves.
+      full_addrs.insert("135.125.243.137:19740"); // seed1.hidering.org
+      full_addrs.insert("207.180.211.96:19740");  // seed2.hidering.org
     }
     return full_addrs;
   }
@@ -802,7 +810,8 @@ namespace nodetool
           addr_list = tools::DNSResolver::instance().get_ipv4(addr_str, avail, valid);
           // HIDERING M-6: hidering.org is DNSSEC-signed (DS published June 2026).
           // Drop answers whose signature is actively bogus; unsigned zones
-          // (avail=false) keep resolving — see CLAUDE.md SÉCURITÉ M-6.
+          // (avail=false) keep resolving — see CLAUDE.md SÉCURITÉ M-6. This only
+          // works with val-permissive-mode off in dns_utils.cpp (M-6b, 5 Dec 2026).
           if (avail && !valid)
           {
             MWARNING("dns_threads[" << result_index << "] DNSSEC validation failed for " << addr_str << ", ignoring seed results");
