@@ -82,10 +82,21 @@ nœuds passent alors par les adresses de secours.
 - **Tests unitaires**, dans un environnement sans DNS : 1 246 lancés, 1 238 passés, 3 sautés.
   Les 5 échecs sont les tests qui demandent un accès DNS (`DNSResolver.*`,
   `AddressFromURL.Failure`).
-- **À faire sur le PC de l'opérateur**, qui a un vrai accès DNS (prompt M6-2) :
-  - tests DNS, dont `DNSSECFailure`, qui doit maintenant passer ;
-  - outil de test avec le résolveur corrigé, seed3 et seed4 compris ;
-  - démarrage d'un daemon : seeds trouvés par le DNS. Puis un second démarrage avec un résolveur
-    qui ne répond pas depuis ce réseau (`DNS_PUBLIC=tcp://9.9.9.9`), pour vérifier le passage
-    aux adresses de secours.
-  Leurs résultats feront l'objet d'un commit de documentation séparé.
+- **Sur le PC de l'opérateur (Ubuntu 24.04, vrai accès DNS), 5 déc. 2026, binaires de cette
+  branche :**
+  - tests unitaires DNS : les 9 passent, dont `DNSResolver.DNSSECFailure`, qui échouait avant la
+    correction ;
+  - outil de test avec le résolveur corrigé : seed1 (135.125.243.137), seed2 (207.180.211.96),
+    seed3 (207.180.214.164) et seed4 (167.86.74.202) sont acceptés avec une signature valide,
+    par la liste du daemon et par chaque résolveur qui répond. `dnssec-failed.org` est rejeté
+    partout. `google.com` (non signé) se résout. Quad9 ne répond toujours pas depuis ce réseau ;
+  - **daemon, DNS normal** : 4 seeds trouvés par le DNS, plus les adresses de secours (les mêmes
+    que seed1 et seed2, donc 4 seeds au total). Poignée de main réussie avec seed1, 9 connexions
+    en 90 s ;
+  - **daemon, résolveur qui ne répond pas** (`DNS_PUBLIC=tcp://9.9.9.9`) : 0 réponse DNS, le
+    daemon passe aux adresses de secours (« falling back to defaults », 2 seeds). Poignée de
+    main réussie avec seed1 et seed2, 14 connexions en 90 s.
+- **Remarque, sans lien avec la correction.** Depuis ce réseau, `google.com` revient en
+  192.0.0.88 par les 5 résolveurs européens, et avec une vraie adresse de Google par 1.1.1.1.
+  Quelque chose sur ce chemin semble modifier des réponses à des noms non signés, ce que DNSSEC
+  empêche pour `hidering.org`. Origine non vérifiée.
