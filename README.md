@@ -92,7 +92,7 @@ for the initial mining phase and the burn, stated plainly.
 | Ring size | fixed 16 | **32 by default (32–64 allowed)** |
 | Address prefix | `4...` | `B...` (and `BQ...` post-quantum, see below) |
 | PoW | RandomX | RandomX (unchanged) |
-| Post-quantum | research | ML-DSA-65 + ML-KEM-768 implemented, inert until HFv16 |
+| Post-quantum | research | NIST level 5 (ML-KEM-1024, ML-DSA-87 + SLH-DSA-SHA2-256s) implemented, inert until HFv16 |
 
 Everything else — the CryptoNote transaction model, CLSAG, bulletproofs+, view tags, the LMDB
 blockchain, the wallet architecture — is Monero's, and upstream security fixes are backported.
@@ -118,21 +118,37 @@ security still rests on cumulative RandomX proof of work.
 
 HIDERING implements a post-quantum spend path, **inert until the HFv16 hard fork**
 (`HF_HEIGHT_PQ` = 2,000,000 is a placeholder; mainnet target 2027, not yet scheduled). Nothing
-below affects the live chain. Since v2.1.0 the code ships, inactive, in the published binaries.
+below affects the live chain.
 
-- **Signatures:** ML-DSA-65 (FIPS 204), via [liboqs](https://github.com/open-quantum-safe/liboqs)
-- **Key encapsulation:** ML-KEM-768 (FIPS 203)
-- **Addresses:** a `BQ...` format carrying an ML-KEM-768 encapsulation key. The classic `B...`
+Since December 2026 the code targets **NIST security level 5**, via
+[liboqs](https://github.com/open-quantum-safe/liboqs):
+
+- **Key encapsulation:** ML-KEM-1024 (FIPS 203), combined with the classic stealth-address
+  derivation — both must be broken.
+- **Spend authorisation:** three signatures, all required — ML-DSA-87 (FIPS 204, lattices),
+  SLH-DSA-SHA2-256s (FIPS 205, hash functions only) and Ed25519 by the output's one-time key.
+  Forging a BQ spend means breaking two unrelated post-quantum families.
+- **Addresses:** a `BQ...` format carrying an ML-KEM-1024 encapsulation key. The classic `B...`
   format is unchanged, on the wire and on disk.
+- **Cost:** a BQ input weighs ≈ 37 KB; a 1-input, 2-output BQ spend is ≈ 40.6 KB (about 9
+  classic transfers), ≈ 0.00024 HRG at the default fee priority, and takes ≈ 1.2 s to sign. Use
+  the default priority: the highest one costs 50,000 times more (≈ 12 HRG).
 - **Status:** the nominal path — keygen, key persistence, the C-1 binding, validator checks,
-  the wallet spend side — is implemented, and the full `B...` → `BQ...` → spend flow is
-  validated end-to-end on regtest.
+  the wallet spend side, offline signing — is implemented, and the full `B...` → `BQ...` →
+  spend flow is validated end-to-end on regtest.
+- **Published binaries:** v2.1.0 ships an earlier prototype (ML-KEM-768 + ML-DSA-65, level 3),
+  inactive. The level-5 code is on `v2-privacy` and not yet in a release; BQ addresses from
+  the v2.1.0 prototype change, and could never receive funds on the live chain.
+
+See [§6 and §6.4 of the whitepaper](docs/whitepaper_v1.4.md) for the reasons and the costs.
 
 **Read this before using a BQ address.** Spending a BQ output is **transparent**: a
 post-quantum input carries no Pedersen commitment, so the transaction is built with revealed
 amounts and **no ring signature** on that input. Receiving to a BQ address is as private as
 receiving to a classic one; *spending* that output is as transparent as a Bitcoin
-transaction. BQ addresses trade spend privacy for quantum resistance. Use `B...` for
+transaction. The spend also reveals the BQ subaddress's authorisation keys, which link the
+spends of outputs received on the same BQ subaddress: use a different BQ subaddress for each
+payment you receive. BQ addresses trade spend privacy for quantum resistance. Use `B...` for
 everyday use. See [§6.2 of the whitepaper](docs/whitepaper_v1.4.md).
 
 **Activation is not imminent, and not fast.** liboqs still carries its authors' own warning
@@ -207,7 +223,7 @@ Dates are YYYY-MM-DD. "Minimum" is the version that follows the new consensus ru
 | 0 | chain launch | v1 | v1.0.0 | Genesis block. Its coinbase is locked under a NUMS key and is cryptographically unspendable — see [GENESIS_PROOF.md](GENESIS_PROOF.md). The v1 row exists only so the genesis coinbase validates. |
 | 1 | chain launch | v15 | v1.0.0 | The chain runs at fork version 15 **from block 1**: CLSAG, bulletproofs+, view tags, ring size 32–64 (wallet default 32). |
 | — | 2026-05-17 | — | v2.0.0 | Not a consensus fork: a **network ID change** (`HRG\x01` → `HRG\x02`) following the 51% attack of 16 May 2026 on the v1.x chain, which was abandoned. v1.x binaries are cut off at the P2P handshake. |
-| 2000000 | not scheduled (target 2027) | v16 | TBD | **Planned, not scheduled.** Post-quantum: ML-DSA-65 signatures, ML-KEM-768 KEM, `BQ...` addresses. The height is a placeholder and the activation date is not fixed — see [Post-Quantum Cryptography](#post-quantum-cryptography). |
+| 2000000 | not scheduled (target 2027) | v16 | TBD | **Planned, not scheduled.** Post-quantum at NIST level 5: ML-KEM-1024 KEM, ML-DSA-87 + SLH-DSA-SHA2-256s signatures, `BQ...` addresses. The height is a placeholder and the activation date is not fixed — see [Post-Quantum Cryptography](#post-quantum-cryptography). |
 
 HIDERING did **not** inherit Monero's upgrade history: the chain launched directly at fork
 version 15, so Monero's v2–v14 heights and dates do not apply here.

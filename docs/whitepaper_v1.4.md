@@ -1,8 +1,8 @@
 # HIDERING (HRG) — WHITE PAPER OFFICIEL
 **Enhanced Privacy Cryptocurrency avec Bitcoin-Style Emission**  
 **100% PoW MINING · RandomX CPU**  
-**Version 1.5 (révisée novembre 2026)**  
-**Novembre 2026**
+**Version 1.6 (révisée décembre 2026)**  
+**Décembre 2026**
 
 ---
 
@@ -191,15 +191,25 @@ if (base_reward == 0) {
 
 ## 6. RÉSISTANCE QUANTIQUE
 
-La cryptographie post-quantique sera introduite via un **hard fork** (cible : 2027, pas encore planifiée) :
+La cryptographie post-quantique sera introduite via un **hard fork** (HFv16, cible : 2027, pas encore planifiée). Depuis décembre 2026, le code vise le **niveau 5 du NIST**, le plus élevé :
 
-- **Signatures** : ML-DSA-65 (FIPS 204, NIST PQC standard)
-- **Échange de clés** : ML-KEM-768 (FIPS 203, NIST PQC standard)
-- **Nouvelles adresses** : format BQ... dédié aux clés ML-KEM-768 (FIPS 203) (le format B... classique reste inchangé)
+- **Échange de clés** : ML-KEM-1024 (FIPS 203), combiné à la dérivation classique des adresses furtives : il faut casser les deux.
+- **Autorisation d'une dépense BQ** : trois signatures, **toutes exigées** (§6.4) :
+  - ML-DSA-87 (FIPS 204), fondée sur les réseaux euclidiens ;
+  - SLH-DSA-SHA2-256s (FIPS 205), fondée uniquement sur des fonctions de hachage ;
+  - Ed25519, par la clé à usage unique de la sortie : elle empêche celui qui a payé une sortie BQ de la reprendre.
+- **Nouvelles adresses** : format BQ... dédié (le format B... classique reste inchangé)
 - **Impact** : les transactions futures (post-fork) utilisent les nouveaux schémas. La blockchain historique n'est pas affectée.
 - **Compatibilité** : mise à jour obligatoire des binaires au moment du fork.
 
-**État (novembre 2026).** Le prototype post-quantique (intégration liboqs 0.16.0, keygen BQ, persistance des clés, signatures ML-DSA-65 (FIPS 204) en `tx_extra`, KEM ML-KEM-768 (FIPS 203)) est implémenté ; il est présent, inactif, dans les binaires publiés depuis la release v2.1.0 (26 novembre 2026). Il a fait l'objet d'une revue interne assistée par IA (pas d'audit tiers). Tout le code PQ reste **inerte**. Le code actuel porte une hauteur d'activation provisoire (2 000 000) qui n'est pas la date prévue ; la vraie hauteur d'activation sera fixée par une future release et annoncée avant l'activation. Le chemin nominal est implémenté : binding C-1, checks validateur a–e, spend-side wallet2, fix H-5 multi-ciphertext, acceptation mempool, activation wallet. Le flow e2e complet B...→BQ...→dépense est validé sur regtest (commits `7d53cb940`→`b72425afe`, branche v2-privacy). Cible : **2027, pas encore planifiée**.
+ML-KEM-1024 et ML-DSA-87 sont les paramètres qu'exige la NSA dans CNSA 2.0.
+
+**État (décembre 2026).** Deux versions sont à distinguer :
+
+- **Binaires publiés (release v2.1.0, 26 novembre 2026)** : un premier prototype, ML-KEM-768 + ML-DSA-65 (niveau 3), présent mais **inactif**.
+- **Code de développement (décembre 2026, branche v2-privacy, pas encore dans une release)** : niveau 5 et double signature ML-DSA-87 + SLH-DSA-SHA2-256s (§6.4). Les adresses BQ du prototype v2.1.0 changent ; elles n'ont jamais pu recevoir de fonds sur la chaîne.
+
+Le code post-quantique a fait l'objet de revues internes assistées par IA (pas d'audit tiers). Tout le code PQ reste **inerte**. Le code actuel porte une hauteur d'activation provisoire (2 000 000) qui n'est pas la date prévue ; la vraie hauteur d'activation sera fixée par une future release et annoncée avant l'activation. Le chemin nominal est implémenté : binding C-1, contrôles du validateur, dépense côté wallet, signature hors ligne, acceptation mempool, activation wallet. Le flux complet B...→BQ...→dépense est validé de bout en bout sur regtest, y compris le refus, par un vrai nœud, d'une dépense dont la signature ML-DSA ou la signature SLH-DSA est fausse. Cible : **2027, pas encore planifiée**.
 
 ### 6.1 Délai réel d'activation — ce qu'il faut vraiment pour passer à HFv16
 
@@ -213,13 +223,13 @@ au minimum plusieurs mois :
 dans sa version courante, l'avertissement de ses auteurs : *« nous ne recommandons pas de vous
 reposer sur cette bibliothèque en environnement de production ni pour protéger des données
 sensibles »*. Elle ne détient aucune validation FIPS 140-3 — seuls les **algorithmes**
-(ML-KEM/ML-DSA) sont des standards NIST finaux, pas l'implémentation. Tant que ce point n'est
+(ML-KEM, ML-DSA, SLH-DSA) sont des standards NIST finaux, pas l'implémentation. Tant que ce point n'est
 pas résolu (audit tiers, implémentation validée, ou posture hybride formalisée), **HFv16 ne
 sera pas activé.**
 
-**Points fonctionnels ouverts.** Les subaddresses BQ sont implémentées dans le cœur du wallet et la CLI (CLI publiée depuis la v2.1.0, inactives avant HFv16), pas encore exposées par wallet-rpc ni la GUI. *(Deux points
+**Points fonctionnels ouverts.** Les subaddresses BQ sont implémentées dans le cœur du wallet et la CLI (CLI publiée depuis la v2.1.0, inactives avant HFv16), pas encore exposées par wallet-rpc ni la GUI. Un wallet en lecture seule (view-only) ne peut pas détecter une sortie BQ. Le temps de signature d'une dépense BQ (≈ 1,2 s par entrée, §6.4) et le coût de vérification restent à mesurer sur les serveurs et sur la plus petite machine visée. *(Deux points
 ouverts ont été fermés le 8 septembre 2026 : le **cold-signing** d'une dépense BQ — le fichier
-de transfert transporte le ciphertext ML-KEM-768, jamais le secret partagé, et la machine
+de transfert transporte le ciphertext ML-KEM, jamais le secret partagé, et la machine
 hors-ligne re-dérive celui-ci avec ses propres clés ; et la **consolidation B.../BQ**, via les
 transactions hybrides décrites au §6.3.)*
 
@@ -248,7 +258,13 @@ conséquent construite en **v2 `RCTTypeNull`** — c'est-à-dire :
 - **les montants sont révélés en clair** sur la chaîne (entrées comme sorties) ;
 - **il n'y a pas de signature de cercle** sur l'entrée BQ : l'output dépensé est désigné
   directement, sans leurres. L'anonymat de cercle est donc **nul** sur cette entrée ;
-- l'autorisation repose sur la signature ML-DSA-65 par sortie et le bind tag, pas sur un ring.
+- l'autorisation repose sur les trois signatures du §6 (ML-DSA-87, SLH-DSA-SHA2-256s, Ed25519)
+  et le bind tag, pas sur un ring ;
+- les clés publiques ML-DSA et SLH-DSA de la sous-adresse BQ sont révélées à la dépense. Elles
+  sont fixes pour une sous-adresse : deux dépenses de sorties reçues sur la même sous-adresse
+  BQ sont donc reliables entre elles. Le wallet envoie le reste d'une dépense BQ vers une
+  sous-adresse neuve, et refuse d'afficher une sous-adresse dont une dépense a déjà révélé les
+  clés. Utilisez une sous-adresse BQ différente pour chaque réception.
 
 Ce que cela veut dire concrètement : **une dépense depuis une adresse BQ est aussi
 transparente qu'une transaction Bitcoin.** La confidentialité HIDERING complète reste celle des
@@ -288,6 +304,39 @@ envoyez*. La recommandation du §6.2 est inchangée.
 classiques B... pour vos usages courants. Les adresses BQ sont destinées à ceux dont le modèle
 de menace inclut un adversaire quantique et qui acceptent, en connaissance de cause, la
 transparence des montants et l'absence de ring sur leurs dépenses.
+
+### 6.4 Niveau 5 et double signature (décembre 2026)
+
+**Pourquoi deux signatures post-quantiques.** ML-DSA repose sur les réseaux euclidiens ;
+SLH-DSA repose uniquement sur des fonctions de hachage (SHA-2), étudiées depuis des décennies.
+Ce sont deux familles mathématiques sans lien. Comme les deux sont exigées, **falsifier une
+dépense BQ demande de casser les deux** : une percée contre les réseaux euclidiens ne suffit
+plus. Les deux sont au niveau 5 du NIST : si l'une des familles tombait, l'autre protégerait
+encore au niveau le plus élevé. La signature Ed25519 (§6) s'y ajoute contre l'expéditeur d'une
+sortie, pas contre un adversaire quantique.
+
+**Ce que cela coûte.** SLH-DSA a des signatures grandes et lentes à produire :
+
+| | Valeur |
+|---|---|
+| Autorisation d'une entrée BQ | ≈ 37 Ko (≈ 5 Ko dans le prototype v2.1.0) |
+| Dépense BQ, 1 entrée → 2 sorties (mesurée en regtest) | ≈ 40,6 Ko, environ 9 fois un transfert classique |
+| Frais à la priorité par défaut | ≈ 0,000 24 HRG |
+| Frais à la priorité la plus haute (multiplicateur hérité de Monero) | ≈ 12 HRG |
+| Temps de signature | ≈ 1,2 s par entrée BQ (machine de mesure : 2 cœurs à 2,1 GHz) |
+| Entrées BQ par transaction | 26 au plus (une transaction est limitée à 1 Mo) |
+
+**Utilisez la priorité par défaut pour une dépense BQ.** À la priorité la plus haute, elle coûte
+50 000 fois plus cher.
+
+**Alternative étudiée et écartée : Falcon-1024 + Ed25519** (l'approche d'Algorand). Elle est
+environ 11 fois plus petite et signe en quelques millisecondes. Mais elle ne garde qu'une seule
+famille post-quantique (Falcon, comme ML-DSA, repose sur les réseaux euclidiens), son standard
+(FIPS 206) n'est pas encore définitif, et sa signature est délicate à implémenter sans fuite. Le
+format typé des entrées BQ permettrait de l'ajouter plus tard sans tout refaire.
+
+**Ce que cela ne change pas.** Une dépense BQ reste transparente (§6.2) : la double signature
+protège contre le vol, pas pour la confidentialité.
 
 ---
 
@@ -363,9 +412,10 @@ Le lot 3 est arrondi au centième supérieur : il dépasse de 0,008571428559 HRG
 - ✅ Annonces publiques sur BitcoinTalk et sur X
 
 **PHASE 5 : POST-QUANTIQUE (cible : 2027, pas encore planifiée)**
-- ML-DSA-65 (FIPS 204) + ML-KEM-768 (FIPS 203) — prototype, revue interne assistée par IA, aucun audit tiers ; code inerte
-- 🔧 Implémenté (A1 spec, A2 validateur, A3 spend-side, A4 wallet) ; présent mais inactif dans la release v2.1.0, activation seulement au hard fork HFv16
+- Niveau 5 : ML-KEM-1024 (FIPS 203) + ML-DSA-87 (FIPS 204) + SLH-DSA-SHA2-256s (FIPS 205) — revues internes assistées par IA, aucun audit tiers ; code inerte
+- 🔧 Implémenté (A1 spec, A2 validateur, A3 spend-side, A4 wallet) ; le prototype ML-KEM-768 + ML-DSA-65 est présent mais inactif dans la release v2.1.0 ; activation seulement au hard fork HFv16
 - ✅ **Tests e2e BQ regtest validés (juin 2026)**
+- ✅ **Passage au niveau 5 et double signature ML-DSA-87 + SLH-DSA-SHA2-256s (décembre 2026)**, validé sur regtest ; pas encore dans une release (§6.4)
 - Hard fork PQC mainnet (cible : 2027, pas encore planifiée)
 
 ---
@@ -408,7 +458,7 @@ La chaîne v2.0.0 embarque des ancres de checkpoint (hauteurs 2939, 5000, 11000,
 | Supply | Tail emission | 18M hard cap |
 | Halving | Non | Tous les 210,000 blocs |
 | PoW | RandomX | RandomX (identique) |
-| Post-quantique | Non planifié | Cible : 2027, pas encore planifiée (ML-DSA-65 (FIPS 204) + ML-KEM-768 (FIPS 203)) |
+| Post-quantique | Non planifié | Cible : 2027, pas encore planifiée (niveau NIST 5 : ML-KEM-1024 + ML-DSA-87 + SLH-DSA-SHA2-256s) |
 
 ---
 
@@ -466,7 +516,7 @@ La distribution se fait par compétition PoW ; voir §7.1 pour la phase initiale
 
 ---
 
-*Whitepaper v1.5 — Novembre 2026 : release v2.1.0 (§6, §8, §9.1, empreintes ci-dessous) ; phase initiale réécrite (§7.1) ; burn de 17 583,321467142937 HRG, soit au moins tout ce que `B5TLmi…` a reçu jusqu'au bloc 17567 (§7.2) (révisions antérieures : v1.4.3 octobre 2026 ; 26 juin 2026, implémentation HFv16 complète — binding C-1, validateur, spend-side, wallet, e2e regtest validé ; revue de sécurité interne juin 2026, corrections privacy, pool mining + checkpoints)*  
+*Whitepaper v1.6 — Décembre 2026 : post-quantique au niveau NIST 5 et double signature ML-DSA-87 + SLH-DSA-SHA2-256s (§6, §6.4, §8, §10) (révisions antérieures : v1.5 novembre 2026, release v2.1.0, phase initiale réécrite (§7.1), burn de 17 583,321467142937 HRG (§7.2) ; v1.4.3 octobre 2026 ; 26 juin 2026, implémentation HFv16 complète — binding C-1, validateur, spend-side, wallet, e2e regtest validé ; revue de sécurité interne juin 2026, corrections privacy, pool mining + checkpoints)*  
 *SHA256 release v2.1.0 (dernière publique) :*  
 *  Linux x64 : `a7ed3465dde98b22b3a18b3b0ae7c71945536ca7c7f54a3eda6ee3e0ea3087bf`*  
 *  macOS ARM64 : `95c2bd0b635759830c8df995e09d24dff8f83069070d8f7bda0300aea19fa88e`*  
