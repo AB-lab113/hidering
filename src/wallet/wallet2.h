@@ -291,7 +291,9 @@ private:
       crypto::secret_key spend_key = crypto::null_skey;
       return verify_password(keys_file_name, password, no_spend_key, hwdev, kdf_rounds, spend_key);
     };
-    static bool verify_password(const std::string& keys_file_name, const epee::wipeable_string& password, bool no_spend_key, hw::device &hwdev, uint64_t kdf_rounds, crypto::secret_key &spend_key_out);
+    // pq_root_out, if given, receives the post-quantum root read from the keys file (null_skey
+    // when the file holds none or the password is wrong): stop_background_sync needs it back.
+    static bool verify_password(const std::string& keys_file_name, const epee::wipeable_string& password, bool no_spend_key, hw::device &hwdev, uint64_t kdf_rounds, crypto::secret_key &spend_key_out, crypto::secret_key *pq_root_out = nullptr);
     static bool query_device(hw::device::device_type& device_type, const std::string& keys_file_name, const epee::wipeable_string& password, uint64_t kdf_rounds = 1);
 
     wallet2(cryptonote::network_type nettype = cryptonote::MAINNET, uint64_t kdf_rounds = 1, bool unattended = false, std::unique_ptr<epee::net_utils::http::http_client_factory> http_client_factory = std::unique_ptr<epee::net_utils::http::http_client_factory>(new net::http::client_factory()));
@@ -1199,7 +1201,7 @@ private:
      * \brief verifies given password is correct for default wallet keys file
      */
     bool verify_password(const epee::wipeable_string& password) {crypto::secret_key key = crypto::null_skey; return verify_password(password, key);};
-    bool verify_password(const epee::wipeable_string& password, crypto::secret_key &spend_key_out);
+    bool verify_password(const epee::wipeable_string& password, crypto::secret_key &spend_key_out, crypto::secret_key *pq_root_out = nullptr);
     cryptonote::account_base& get_account(){return m_account;}
     const cryptonote::account_base& get_account()const{return m_account;}
 
@@ -2257,6 +2259,11 @@ private:
     // table. In-memory only, a pure function of pq_root and the index; cleared with the tables.
     mutable std::unordered_map<cryptonote::subaddress_index, std::array<uint8_t, 32>> m_pq_auth_commit_cache;
     mutable boost::mutex m_pq_auth_commit_cache_mutex;
+    // Background sync of a BQ wallet (6 Dec 2026): start_background_sync forgets the post-quantum
+    // secrets with the spend key, and keeps the address they belong to here (public data only),
+    // so that stop_background_sync can check that what it reads back from the keys file is the
+    // same account. Not persisted: a wallet reopened mid-sync loads its keys from the file.
+    boost::optional<cryptonote::account_public_address> m_pq_address_before_background_sync;
     // Spec 2e §4.1 (T2) — BQ subaddresses whose authorisation key has been, or is about to be,
     // revealed by a spend. Because that key is constant per subaddress, everything sharing a
     // subaddress shares a linkage set; these must never be handed out again, never be reused as

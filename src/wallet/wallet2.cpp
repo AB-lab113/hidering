@@ -6177,12 +6177,12 @@ bool wallet2::load_keys_buf(const std::string& keys_buf, const epee::wipeable_st
  * can be used prior to rewriting wallet keys file, to ensure user has entered the correct password
  *
  */
-bool wallet2::verify_password(const epee::wipeable_string& password, crypto::secret_key &spend_key_out)
+bool wallet2::verify_password(const epee::wipeable_string& password, crypto::secret_key &spend_key_out, crypto::secret_key *pq_root_out)
 {
   // this temporary unlocking is necessary for Windows (otherwise the file couldn't be loaded).
   unlock_keys_file();
   const bool no_spend_key = m_account.get_device().device_protocol() == hw::device::PROTOCOL_COLD || m_watch_only || m_multisig || m_is_background_wallet;
-  bool r = verify_password(m_keys_file, password, no_spend_key, m_account.get_device(), m_kdf_rounds, spend_key_out);
+  bool r = verify_password(m_keys_file, password, no_spend_key, m_account.get_device(), m_kdf_rounds, spend_key_out, pq_root_out);
   lock_keys_file();
   return r;
 }
@@ -6200,7 +6200,7 @@ bool wallet2::verify_password(const epee::wipeable_string& password, crypto::sec
  * can be used prior to rewriting wallet keys file, to ensure user has entered the correct password
  *
  */
-bool wallet2::verify_password(const std::string& keys_file_name, const epee::wipeable_string& password, bool no_spend_key, hw::device &hwdev, uint64_t kdf_rounds, crypto::secret_key &spend_key_out)
+bool wallet2::verify_password(const std::string& keys_file_name, const epee::wipeable_string& password, bool no_spend_key, hw::device &hwdev, uint64_t kdf_rounds, crypto::secret_key &spend_key_out, crypto::secret_key *pq_root_out)
 {
   rapidjson::Document json;
   wallet2::keys_file_data keys_file_data;
@@ -6258,6 +6258,8 @@ bool wallet2::verify_password(const std::string& keys_file_name, const epee::wip
   if(!no_spend_key)
     r = r && hwdev.verify_keys(keys.m_spend_secret_key, keys.m_account_address.m_spend_public_key);
   spend_key_out = (!no_spend_key && r) ? keys.m_spend_secret_key : crypto::null_skey;
+  if (pq_root_out)
+    *pq_root_out = (r && keys.pq_root) ? *keys.pq_root : crypto::null_skey;
   return r;
 }
 
@@ -7663,6 +7665,12 @@ void wallet2::store_to(const std::string &path, const epee::wipeable_string &pas
 
   // handle if we want just store wallet state to current files (ex store() replacement);
   bool same_file = had_old_wallet_files && path.empty();
+
+  // While background syncing, the spend key (and a BQ wallet's post-quantum secrets) are not in
+  // memory: a keys file written now would lack them, and stop_background_sync could then not
+  // even verify the password. Only the cache may be stored.
+  THROW_WALLET_EXCEPTION_IF((!same_file || force_rewrite_keys) && m_background_syncing && !m_is_background_wallet,
+      error::wallet_internal_error, "Cannot rewrite the keys file while background syncing; stop background sync first");
   if (had_old_wallet_files && !path.empty())
   {
     const std::string canonical_old_path = boost::filesystem::canonical(m_wallet_file).string();
@@ -15066,6 +15074,13 @@ void wallet2::setup_background_sync(BackgroundSyncType background_sync_type, con
   if (background_sync_type != BackgroundSyncOff)
     validate_background_cache_password_usage(background_sync_type, background_cache_password, m_multisig, m_watch_only, key_on_device());
 
+  // A BQ wallet forgets its post-quantum secrets while background syncing and reads them back
+  // from its keys file when it stops: without a keys file they would be lost.
+  const cryptonote::account_keys &setup_keys = m_account.get_keys();
+  THROW_WALLET_EXCEPTION_IF(background_sync_type != BackgroundSyncOff && m_wallet_file.empty()
+      && (setup_keys.pq_root || setup_keys.pq_keys || setup_keys.pq_dilithium), error::wallet_internal_error,
+      "Background sync of a wallet with BQ keys needs its keys file, to read the BQ keys back when it stops");
+
   THROW_WALLET_EXCEPTION_IF(background_sync_type == BackgroundSyncCustomPassword && wallet_password == background_cache_password,
       error::background_custom_password_same_as_wallet_password);
 
@@ -15133,6 +15148,11 @@ void wallet2::start_background_sync()
     return;
   }
 
+  const cryptonote::account_keys &start_keys = m_account.get_keys();
+  const bool has_pq_secrets = start_keys.pq_root || start_keys.pq_keys || start_keys.pq_dilithium;
+  THROW_WALLET_EXCEPTION_IF(has_pq_secrets && m_wallet_file.empty(), error::wallet_internal_error,
+      "Background sync of a wallet with BQ keys needs its keys file, to read the BQ keys back when it stops");
+
   if (m_background_sync_type == BackgroundSyncCustomPassword && !m_wallet_file.empty())
   {
     // Save the current state of the wallet cache. Only necessary when using a
@@ -15155,6 +15175,14 @@ void wallet2::start_background_sync()
   // Wipe the spend key from memory
   m_account.forget_spend_key();
 
+  // ... and the post-quantum secrets, the other half of a BQ spend authority (6 Dec 2026). The
+  // address is kept aside (public data) to check what stop_background_sync reads back.
+  if (has_pq_secrets)
+  {
+    m_pq_address_before_background_sync = start_keys.m_account_address;
+    m_account.forget_pq_keys();
+  }
+
   MDEBUG("Background sync started at height " << m_background_sync_data.start_height);
 }
 //----------------------------------------------------------------------------------------------------
@@ -15165,9 +15193,10 @@ void wallet2::stop_background_sync(const epee::wipeable_string &wallet_password,
   // Verify provided password and spend secret key. If no spend secret key is
   // provided, recover it from the wallet keys file
   crypto::secret_key recovered_spend_key = crypto::null_skey;
+  crypto::secret_key recovered_pq_root = crypto::null_skey;
   if (!m_wallet_file.empty())
   {
-    THROW_WALLET_EXCEPTION_IF(!verify_password(wallet_password, recovered_spend_key), error::invalid_password);
+    THROW_WALLET_EXCEPTION_IF(!verify_password(wallet_password, recovered_spend_key, &recovered_pq_root), error::invalid_password);
   }
   else
   {
@@ -15200,6 +15229,14 @@ void wallet2::stop_background_sync(const epee::wipeable_string &wallet_password,
   if (!m_background_syncing)
     return;
 
+  // A BQ wallet forgot its post-quantum secrets when background sync started: they must come
+  // back from the keys file. Checked before anything changes, so a failure leaves the wallet
+  // background syncing rather than half restored.
+  const boost::optional<cryptonote::account_public_address> pq_address = m_pq_address_before_background_sync;
+  const bool restore_pq = pq_address && pq_address->is_pq();
+  THROW_WALLET_EXCEPTION_IF(restore_pq && recovered_pq_root == crypto::null_skey, error::wallet_internal_error,
+      "The BQ keys forgotten for background sync cannot be read back from the keys file");
+
   // Copy background cache, we're about to overwrite it
   const background_sync_data_t background_sync_data = m_background_sync_data;
   const hashchain background_synced_chain = m_blockchain;
@@ -15215,6 +15252,27 @@ void wallet2::stop_background_sync(const epee::wipeable_string &wallet_password,
 
   // Set the plaintext spend key
   m_account.set_spend_key(recovered_spend_key);
+
+  // Set the plaintext post-quantum secrets, rebuilt from the root exactly as at creation, and
+  // check they belong to the same account. Plaintext here matters: the re-encryption below
+  // encrypts EVERY secret key, so all of them must be in clear at this point. (Before this fix
+  // the BQ secrets stayed in memory still encrypted, and that re-encryption flipped them back
+  // to plaintext while the wallet took them for encrypted: the next decrypt garbled them.)
+  if (restore_pq)
+  {
+    cryptonote::account_keys &keys = m_account.get_keys_nonconst();
+    THROW_WALLET_EXCEPTION_IF(!cryptonote::generate_pq_keys(keys, recovered_pq_root), error::wallet_internal_error,
+        "Failed to rebuild the BQ keys after background sync");
+    const cryptonote::account_public_address &now = keys.m_account_address;
+    const bool same_account = now.pq_kyber_pk == pq_address->pq_kyber_pk
+        && now.pq_auth_commit == pq_address->pq_auth_commit
+        && now.pq_auth_ver == pq_address->pq_auth_ver;
+    if (!same_account)
+      m_account.forget_pq_keys();
+    THROW_WALLET_EXCEPTION_IF(!same_account, error::wallet_internal_error,
+        "The BQ keys read back after background sync do not match this wallet's BQ address");
+  }
+  m_pq_address_before_background_sync = boost::none;
 
   // Encrypt the spend key when done if needed
   epee::misc_utils::auto_scope_leave_caller keys_reencryptor;
