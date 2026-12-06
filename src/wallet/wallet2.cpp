@@ -2471,7 +2471,12 @@ bool wallet2::get_pq_output_fields(const cryptonote::transaction_prefix &tx, pq_
   const cryptonote::account_keys &keys = m_account.get_keys();
   if (!keys.pq_keys || m_multisig || m_background_syncing)
     return false;
-
+  return parse_pq_output_fields(tx, out);
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::parse_pq_output_fields(const cryptonote::transaction_prefix &tx, pq_output_fields &out)
+{
+  out.clear();
   // Canonical TLV parse (audit E-3): a raw scan for the 0x07 tag could match a 0x07 byte inside
   // another field's payload. Consensus guarantees in-range, unique indices (decision 4); a
   // later duplicate is ignored here rather than trusted, for a mempool tx not yet validated.
@@ -2682,6 +2687,52 @@ cryptonote::subaddress_index wallet2::allocate_fresh_pq_subaddress(uint32_t majo
   const cryptonote::subaddress_index index = peek_fresh_pq_subaddress(*this, major);
   expand_subaddresses(index);
   return index;
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::background_sync_keeps_bq_txs() const
+{
+  if (!m_background_syncing || m_multisig)
+    return false;
+  if (m_is_background_wallet)
+    return m_bq_background_replay;
+  return m_pq_address_before_background_sync && m_pq_address_before_background_sync->is_pq();
+}
+//----------------------------------------------------------------------------------------------------
+void wallet2::keep_tx_for_background_replay(const crypto::hash &txid, const cryptonote::transaction &tx,
+                                            const std::vector<uint64_t> &o_indices, uint64_t height, uint64_t ts,
+                                            bool double_spend_seen)
+{
+  // Same record as a classic receive kept during background sync (process_new_transaction).
+  if (m_background_sync_data.txs.find(txid) != m_background_sync_data.txs.end())
+    return;
+  THROW_WALLET_EXCEPTION_IF(tx.vout.size() != o_indices.size(), error::wallet_internal_error,
+      "transactions outputs size=" + std::to_string(tx.vout.size()) +
+      " not match with daemon response size=" + std::to_string(o_indices.size()));
+  const size_t bgs_idx = m_background_sync_data.txs.size();
+  background_synced_tx_t bgs_tx = {
+    .index_in_background_sync_data = bgs_idx,
+    .tx                            = tx,
+    .output_indices                = o_indices,
+    .height                        = height,
+    .block_timestamp               = ts,
+    .double_spend_seen             = double_spend_seen
+  };
+  LOG_PRINT_L2("Adding tx " << txid << " that may pay or spend a BQ output of this wallet to background sync data (idx=" << bgs_idx << ")");
+  m_background_sync_data.txs.insert({txid, std::move(bgs_tx)});
+}
+//----------------------------------------------------------------------------------------------------
+bool wallet2::output_key_kept_for_background_replay(const crypto::public_key &key) const
+{
+  // Linear in the kept txs: called only for a transparent BQ input (rare, ~40 KB each) whose
+  // output the wallet does not know, during background sync.
+  for (const auto &e : m_background_sync_data.txs)
+    for (const auto &o : e.second.tx.vout)
+    {
+      crypto::public_key pk;
+      if (cryptonote::get_output_public_key(o, pk) && pk == key)
+        return true;
+    }
+  return false;
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::get_pq_auth_commit_cached(const cryptonote::subaddress_index &index, std::array<uint8_t, 32> &out) const
@@ -2973,6 +3024,25 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
   const pq_output_fields *pq_fields_ptr = nullptr;
   if (get_pq_output_fields(tx, pq_fields) && prepare_pq_detection(tx, tx_extra_fields, pq_fields, pool))
     pq_fields_ptr = &pq_fields;
+
+  // Background sync of a BQ wallet (6 Dec 2026). Detecting a BQ output needs the post-quantum
+  // secrets, which the wallet does not hold while background syncing: the check above is off.
+  // Keep the tx for the replay with the full keys at stop (process_background_cache), like a
+  // classic receive below — otherwise the payment is lost, the wallet having moved past its
+  // block. The keep decision needs the view key only: the selection-tag gate, when the
+  // fingerprint table is complete; without it (keys were encrypted in memory when the table
+  // was due, or a separate background wallet) every tx carrying BQ outputs is kept, and the
+  // replay keeps only what is really ours.
+  if (!pool && background_sync_keeps_bq_txs())
+  {
+    pq_output_fields bq_fields;
+    if (parse_pq_output_fields(tx, bq_fields))
+    {
+      const bool table_complete = !m_pq_subaddresses.empty() && m_pq_subaddress_indices.size() == m_subaddresses.size();
+      if (!table_complete || pq_tags_match_any(tx_extra_fields, bq_fields))
+        keep_tx_for_background_replay(txid, tx, o_indices, height, ts, double_spend_seen);
+    }
+  }
 
   // HIDERING Phase 5 (HFv16, A3) — CRIT-1 fix (audit 7 Sep 2026), wallet side.
   // A transparent BQ spend keeps its output amounts REVEALED on the wire (amount != 0), but
@@ -3384,7 +3454,17 @@ void wallet2::process_new_transaction(const crypto::hash &txid, const cryptonote
         spends_our_bq_output = true;
         if (!pool && !ignore_callbacks && 0 != m_callback)
           m_callback->on_money_spent(height, txid, tx, amount, tx, td.m_subaddr_index);
+        // Background sync (6 Dec 2026): stopping it rewinds the wallet to the height it started
+        // at, which un-spends this output, and replays only the kept txs. Keep this one, as a
+        // classic spend is kept below — otherwise the output comes back as unspent.
+        if (!pool && m_background_syncing)
+          keep_tx_for_background_replay(txid, tx, o_indices, height, ts, double_spend_seen);
       }
+      // An output received during this background sync cannot be recognised yet (that needs the
+      // BQ secrets): it is not in m_pub_keys, but the tx that created it was kept. A spend of it
+      // must be kept too, for the replay to see the output spent.
+      else if (!pool && background_sync_keeps_bq_txs() && output_key_kept_for_background_replay(in_pq.real_output_key))
+        keep_tx_for_background_replay(txid, tx, o_indices, height, ts, double_spend_seen);
       continue;
     }
     if(in.type() != typeid(cryptonote::txin_to_key))
@@ -5490,6 +5570,17 @@ boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const crypt
   value2.SetInt(m_background_sync_type);
   json.AddMember("background_sync_type", value2, json.GetAllocator());
 
+  // A background keys file of a BQ wallet tells the background wallet to keep the txs carrying
+  // BQ outputs for the replay (6 Dec 2026). It reveals only that the wallet has BQ keys.
+  if (background_keys_file)
+  {
+    const cryptonote::account_keys &mk = m_account.get_keys();
+    const bool bq = mk.pq_root || mk.pq_keys || mk.pq_dilithium || m_bq_background_replay
+        || (m_pq_address_before_background_sync && m_pq_address_before_background_sync->is_pq());
+    value2.SetInt(bq ? 1 : 0);
+    json.AddMember("bq_background_replay", value2, json.GetAllocator());
+  }
+
   value2.SetInt(m_show_wallet_name_when_locked ? 1 : 0);
   json.AddMember("show_wallet_name_when_locked", value2, json.GetAllocator());
 
@@ -6011,6 +6102,9 @@ bool wallet2::load_keys_buf(const std::string& keys_buf, const epee::wipeable_st
 
     GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, background_sync_type, BackgroundSyncType, Int, false, BackgroundSyncOff);
     m_background_sync_type = field_background_sync_type;
+
+    GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, bq_background_replay, int, Int, false, 0);
+    m_bq_background_replay = field_bq_background_replay != 0;
 
     // Load encryption key used to encrypt background cache
     crypto::chacha_key custom_background_key;

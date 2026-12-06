@@ -2083,6 +2083,17 @@ private:
     // none, or when this wallet cannot receive BQ outputs at all (no pq_keys, multisig,
     // background sync) — the classic scan path is then byte-for-byte unchanged.
     bool get_pq_output_fields(const cryptonote::transaction_prefix &tx, pq_output_fields &out) const;
+    // The parse alone, for any wallet: no key needed (get_pq_output_fields adds the "can this
+    // wallet receive BQ outputs now" condition).
+    static bool parse_pq_output_fields(const cryptonote::transaction_prefix &tx, pq_output_fields &out);
+    // Background sync of a BQ wallet (6 Dec 2026): whether to keep, for the replay at stop, the
+    // txs that may pay it a BQ output, and the keep itself.
+    bool background_sync_keeps_bq_txs() const;
+    void keep_tx_for_background_replay(const crypto::hash &txid, const cryptonote::transaction &tx,
+                                       const std::vector<uint64_t> &o_indices, uint64_t height, uint64_t ts,
+                                       bool double_spend_seen);
+    // Whether an output with this on-chain key is in a tx already kept for the replay.
+    bool output_key_kept_for_background_replay(const crypto::public_key &key) const;
     // HIDERING Phase 5 (HFv16, decision 4): is output `i` a BQ output of ours? Tries the
     // selection tag under each derivation the output may use, and for a subaddress the tag
     // points to, decapsulates once and confirms with the real un-tweaked match — which must
@@ -2264,6 +2275,10 @@ private:
     // so that stop_background_sync can check that what it reads back from the keys file is the
     // same account. Not persisted: a wallet reopened mid-sync loads its keys from the file.
     boost::optional<cryptonote::account_public_address> m_pq_address_before_background_sync;
+    // Read from a background keys file: the main wallet has BQ keys, so this background wallet
+    // keeps every tx carrying BQ outputs for the main wallet to replay (it has no way to tell
+    // which ones are for it). Written by get_keys_file_data for background keys files only.
+    bool m_bq_background_replay = false;
     // Spec 2e §4.1 (T2) — BQ subaddresses whose authorisation key has been, or is about to be,
     // revealed by a spend. Because that key is constant per subaddress, everything sharing a
     // subaddress shares a linkage set; these must never be handed out again, never be reused as
