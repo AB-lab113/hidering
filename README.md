@@ -1,5 +1,23 @@
 # HIDERING (HRG)
 
+## ⚠️ Project status — no longer maintained (December 2026)
+
+HIDERING is no longer developed or maintained. The main reasons are the lack of
+miners and the fact that post-quantum (BQ) spends cannot currently be made
+untraceable (see whitepaper §6.2).
+
+- **Mining pool** (pool.hidering.org) — closed in December 2026, after every
+  miner was paid in full.
+- **OTC bot** (@HideringOTCBot) — closed; every open order was refunded before
+  shutdown.
+- **Block explorer and Flash Chat** — offline.
+- **Solo mining still works.** Download the binaries from Releases, run your own
+  node (`hideringd`) and mine solo. The seed nodes `seed1`–`seed4.hidering.org`
+  point to the last public node.
+- **End date:** if no new miners join, the website hidering.org and the last
+  public node will be shut down around **15 May 2027**. The source code and
+  releases will stay available here (read-only archive).
+
 An enhanced-privacy, CPU-mineable (RandomX) cryptocurrency with a Bitcoin-style emission
 curve and a post-quantum migration path.
 
